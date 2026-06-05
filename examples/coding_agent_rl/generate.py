@@ -365,7 +365,9 @@ def _metadata(sample: Sample) -> dict[str, Any]:
     instance_id = m.get("instance_id") or rem.get("instance_id") or label or "unknown"
     data_source = m.get("data_source") or (m.get("cc_source") or {}).get("data_source") or rem.get("data_source")
     swe_smith_bug_patch = m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch")
-    if not swe_smith_bug_patch and _is_swesmith_data_source(data_source):
+    if not swe_smith_bug_patch and (
+        _is_swesmith_data_source(data_source) or _has_source_parquet_pointer(m)
+    ):
         swe_smith_bug_patch = _load_swesmith_bug_patch_from_source(m, instance_id=instance_id)
     return {
         "instance_id": instance_id,
@@ -380,7 +382,12 @@ def _metadata(sample: Sample) -> dict[str, Any]:
 
 
 def _is_swesmith_data_source(data_source: Any) -> bool:
-    return str(data_source or "").startswith("swe_smith")
+    return str(data_source or "").strip().lower().startswith("swe_smith")
+
+
+def _has_source_parquet_pointer(metadata: dict[str, Any]) -> bool:
+    cc_source = metadata.get("cc_source") or {}
+    return bool(cc_source.get("data_path") or metadata.get("data_path"))
 
 
 def _json_loads_maybe(value: Any) -> Any:

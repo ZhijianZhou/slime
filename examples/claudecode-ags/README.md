@@ -305,11 +305,13 @@ the work sandbox and the fresh eval sandbox apply it through
 `initialize_swe_workspace()` before Claude Code or reward evaluation sees the
 repository. In verifier timing output, this bug initialization is part of
 `setup_elapsed_sec`; `apply_elapsed_sec` is the candidate fix patch only.
-When prompt JSONL rows only carry `metadata.data_path` plus
-`metadata.instance_index`, the rollout metadata loader lazily reads the source
-parquet and fills `swe_smith_bug_patch` from `reward_model.gold_patch` before
-calling sandbox initialization. This is the expected format for the compact
-training prompt files under `SWE/dataset/train`.
+When prompt JSONL rows only carry a source parquet pointer
+(`metadata.cc_source.data_path` or `metadata.data_path`) plus
+`instance_index`, the rollout metadata loader lazily reads that parquet. If the
+matched source row has `data_source=swe_smith`, it fills
+`swe_smith_bug_patch` from `reward_model.gold_patch` before calling sandbox
+initialization. This keeps compact training prompt files working even when they
+do not duplicate `data_source` or the raw patch in every prompt row.
 
 Run inside the AGS Docker environment:
 
