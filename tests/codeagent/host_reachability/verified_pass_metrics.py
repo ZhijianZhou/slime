@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -130,15 +131,29 @@ def _load_samples(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def load_samples_from_dumps(paths: list[Path]) -> list[dict[str, Any]]:
+    samples: list[dict[str, Any]] = []
+    for path in paths:
+        samples.extend(_load_samples(path))
+    return samples
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--rollout-dump", required=True, type=Path)
+    parser.add_argument("--rollout-dump", action="append", type=Path, default=[])
+    parser.add_argument("--rollout-glob", type=str, default=None)
     parser.add_argument("--n", required=True, type=int)
     parser.add_argument("--summary-out", required=True, type=Path)
     parser.add_argument("--per-problem-out", required=True, type=Path)
     args = parser.parse_args()
 
-    summary = summarize_pass_metrics(_load_samples(args.rollout_dump), n=args.n)
+    rollout_dumps = list(args.rollout_dump)
+    if args.rollout_glob:
+        rollout_dumps.extend(Path(p) for p in sorted(glob.glob(args.rollout_glob)))
+    if not rollout_dumps:
+        parser.error("set at least one --rollout-dump or --rollout-glob")
+
+    summary = summarize_pass_metrics(load_samples_from_dumps(rollout_dumps), n=args.n)
     args.summary_out.parent.mkdir(parents=True, exist_ok=True)
     args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with args.per_problem_out.open("w", encoding="utf-8") as f:

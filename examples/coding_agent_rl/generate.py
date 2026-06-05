@@ -45,12 +45,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import os
 import secrets
 import time
 import traceback
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from slime.agent.adapters import AnthropicAdapter
@@ -360,16 +362,93 @@ def _metadata(sample: Sample) -> dict[str, Any]:
     m = sample.metadata or {}
     rem = m.get("remote_env_info") or {}
     label = sample.label if (isinstance(sample.label, str) and len(sample.label) < 256) else None
+    instance_id = m.get("instance_id") or rem.get("instance_id") or label or "unknown"
+    data_source = m.get("data_source") or (m.get("cc_source") or {}).get("data_source") or rem.get("data_source")
+    swe_smith_bug_patch = m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch")
+    if not swe_smith_bug_patch and _is_swesmith_data_source(data_source):
+        swe_smith_bug_patch = _load_swesmith_bug_patch_from_source(m, instance_id=instance_id)
     return {
-        "instance_id": m.get("instance_id") or rem.get("instance_id") or label or "unknown",
+        "instance_id": instance_id,
         "image": m.get("image") or rem.get("image_url"),
         "workdir": m.get("workdir") or rem.get("workdir"),
         "problem_statement": m.get("problem_statement") or _coerce_prompt(sample.prompt),
         "swepro": m.get("swepro"),
         "eval_cmd": m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script")),
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
-        "swe_smith_bug_patch": m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch"),
+        "swe_smith_bug_patch": swe_smith_bug_patch,
     }
+
+
+def _is_swesmith_data_source(data_source: Any) -> bool:
+    return str(data_source or "").startswith("swe_smith")
+
+
+def _json_loads_maybe(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except Exception:
+            return {}
+    return value
+
+
+def _gold_from_reward_model(reward_model: Any) -> str:
+    rm = _json_loads_maybe(reward_model)
+    if not isinstance(rm, dict):
+        return ""
+    gt = _json_loads_maybe(rm.get("ground_truth"))
+    if isinstance(gt, dict) and gt.get("gold_patch"):
+        return str(gt["gold_patch"])
+    return str(rm.get("gold_patch") or "")
+
+
+def _row_instance_id(row: Any) -> str:
+    for key in ("extra_info", "metadata", "reward_model"):
+        value = _json_loads_maybe(row.get(key))
+        if isinstance(value, dict) and value.get("instance_id"):
+            return str(value["instance_id"])
+    return ""
+
+
+@lru_cache(maxsize=8)
+def _read_source_parquet(path: str):
+    import pandas as pd
+
+    return pd.read_parquet(path)
+
+
+def _load_swesmith_bug_patch_from_source(metadata: dict[str, Any], *, instance_id: str) -> str:
+    cc_source = metadata.get("cc_source") or {}
+    data_path = str(cc_source.get("data_path") or metadata.get("data_path") or "")
+    if not data_path:
+        return ""
+
+    try:
+        df = _read_source_parquet(data_path)
+    except Exception as exc:
+        logger.warning("[coding_agent_rl] could not read SWE source parquet %s: %s", data_path, exc)
+        return ""
+
+    instance_index = cc_source.get("instance_index", metadata.get("instance_index"))
+    candidates = []
+    if instance_index is not None:
+        try:
+            candidates.append(df.iloc[int(instance_index)])
+        except Exception:
+            pass
+    if instance_id:
+        for _, row in df.iterrows():
+            if _row_instance_id(row) == instance_id:
+                candidates.append(row)
+                break
+
+    for row in candidates:
+        if not _is_swesmith_data_source(row.get("data_source")):
+            continue
+        patch = _gold_from_reward_model(row.get("reward_model"))
+        if patch:
+            return patch
+    return ""
 
 
 def _coerce_prompt(prompt) -> str:
