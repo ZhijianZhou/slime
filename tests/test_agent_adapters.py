@@ -546,6 +546,55 @@ def test_anthropic_messages_endpoint_returns_non_stream_json_and_records_segment
 
 
 @pytest.mark.unit
+def test_anthropic_sampling_overrides_clobber_claude_code_body_params():
+    async def run_case():
+        upstream = FakeSGLang([[(-0.58, 581)]])
+        upstream_app = web.Application()
+        upstream_app.router.add_post("/generate", upstream.handle_generate)
+        upstream_server = TestServer(upstream_app)
+        await upstream_server.start_server()
+
+        tokenizer = ToyTokenizer({(581,): "plain response"})
+        adapter = anthropic.AnthropicAdapter(
+            tokenizer=tokenizer,
+            sglang_url=str(upstream_server.make_url("")).rstrip("/"),
+        )
+        adapter.open_session(
+            "sid-anthropic-profile",
+            sampling_defaults={"temperature": 1.0, "top_p": 1.0, "top_k": -1, "max_new_tokens": 99},
+            sampling_overrides={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+        )
+        client = TestClient(TestServer(adapter.app))
+        await client.start_server()
+        try:
+            resp = await client.post(
+                "/v1/messages",
+                headers={"Authorization": "Bearer sid-anthropic-profile"},
+                json={
+                    "model": "actor",
+                    "max_tokens": 5,
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    "top_k": -1,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "solve"}]}],
+                },
+            )
+            await resp.json()
+        finally:
+            await client.close()
+            await upstream_server.close()
+
+        sp = upstream.requests[0]["sampling_params"]
+        assert resp.status == 200
+        assert sp["max_new_tokens"] == 5
+        assert sp["temperature"] == 0.6
+        assert sp["top_p"] == 0.95
+        assert sp["top_k"] == 20
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.unit
 def test_anthropic_messages_endpoint_streams_blocks_and_records_segments(monkeypatch):
     async def fake_generate(prompt_ids, session, body, app, **kwargs):
         return TurnRecord(prompt_ids=list(prompt_ids), output_ids=[601], finish_reason="stop", output_log_probs=[-0.6])

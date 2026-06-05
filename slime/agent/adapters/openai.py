@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 class Session:
     main: Chain = dataclasses.field(default_factory=Chain)
     sampling_defaults: dict = dataclasses.field(default_factory=dict)
+    sampling_overrides: dict = dataclasses.field(default_factory=dict)
     max_context_tokens: int = 0
     lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
     segments: list[TurnSegment] = dataclasses.field(default_factory=list)

@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 # Tool names claude-code uses to dispatch a sub-agent.
 _SUBAGENT_TOOLS = {"Task", "Agent"}
+_DEBUG_REQUEST_ENV = "SLIME_ANTHROPIC_DEBUG_REQUEST_BODY"
+_DEBUG_MAX_CHARS_ENV = "SLIME_ANTHROPIC_DEBUG_MAX_CHARS"
+_DEBUG_PREVIEW_CHARS = 240
 
 
 @dataclasses.dataclass
@@ -49,6 +52,7 @@ class Session:
     active_sub: Chain | None = None  # at most one sub-agent at a time
     pending_dispatch_id: str = ""  # tool_use_id we're waiting to close
     sampling_defaults: dict = dataclasses.field(default_factory=dict)
+    sampling_overrides: dict = dataclasses.field(default_factory=dict)
     max_context_tokens: int = 0
     lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
     segments: list[TurnSegment] = dataclasses.field(default_factory=list)  # frozen output
@@ -403,9 +407,113 @@ def _request_session_id(request: web.Request) -> str:
     return request_session_id(request, include_x_api_key=True)
 
 
+def _content_summary(content: Any) -> Any:
+    if isinstance(content, str):
+        return {"type": "text", "text_len": len(content), "text_preview": content[:_DEBUG_PREVIEW_CHARS]}
+    if not isinstance(content, list):
+        return {"content_type": type(content).__name__}
+
+    blocks: list[dict[str, Any]] = []
+    for block in content[:12]:
+        if not isinstance(block, dict):
+            blocks.append({"type": type(block).__name__})
+            continue
+        typ = block.get("type")
+        item: dict[str, Any] = {"type": typ}
+        if typ == "text":
+            text = str(block.get("text", ""))
+            item.update({"text_len": len(text), "text_preview": text[:_DEBUG_PREVIEW_CHARS]})
+        elif typ == "tool_result":
+            tool_content = block.get("content")
+            item.update(
+                {
+                    "tool_use_id": block.get("tool_use_id"),
+                    "is_error": block.get("is_error"),
+                    "content_summary": _content_summary(tool_content),
+                }
+            )
+        elif typ == "tool_use":
+            item.update({"id": block.get("id"), "name": block.get("name"), "input_keys": sorted((block.get("input") or {}).keys())})
+        else:
+            item.update({"keys": sorted(block.keys())})
+        blocks.append(item)
+    if len(content) > len(blocks):
+        blocks.append({"truncated_blocks": len(content) - len(blocks)})
+    return blocks
+
+
+def _debug_request_summary(body: dict, request: web.Request, sid: str) -> dict[str, Any]:
+    sampling_keys = (
+        "model",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "stop_sequences",
+        "stream",
+        "thinking",
+        "metadata",
+        "user",
+    )
+    params = {k: body.get(k) for k in sampling_keys if k in body}
+    messages = body.get("messages") or []
+    tools = body.get("tools") or []
+    return {
+        "sid": sid,
+        "method": request.method,
+        "path": request.path,
+        "headers": {
+            k: request.headers.get(k)
+            for k in ("Content-Type", "Accept", "User-Agent", "Anthropic-Version", "X-CBC-Sampling")
+            if request.headers.get(k) is not None
+        },
+        "top_level_keys": sorted(body.keys()),
+        "params": params,
+        "system_type": type(body.get("system")).__name__ if "system" in body else None,
+        "system_summary": _content_summary(body.get("system")) if "system" in body else None,
+        "messages_len": len(messages) if isinstance(messages, list) else None,
+        "messages": [
+            {
+                "idx": i,
+                "role": msg.get("role") if isinstance(msg, dict) else None,
+                "content": _content_summary(msg.get("content") if isinstance(msg, dict) else msg),
+            }
+            for i, msg in enumerate(messages[:8] if isinstance(messages, list) else [])
+        ],
+        "messages_truncated": max(0, len(messages) - 8) if isinstance(messages, list) else 0,
+        "tools_len": len(tools) if isinstance(tools, list) else None,
+        "tools": [
+            {
+                "idx": i,
+                "name": tool.get("name") if isinstance(tool, dict) else None,
+                "description_len": len(str(tool.get("description", ""))) if isinstance(tool, dict) else None,
+                "input_schema_keys": sorted((tool.get("input_schema") or {}).keys()) if isinstance(tool, dict) else [],
+            }
+            for i, tool in enumerate(tools[:20] if isinstance(tools, list) else [])
+        ],
+        "tools_truncated": max(0, len(tools) - 20) if isinstance(tools, list) else 0,
+    }
+
+
+def _maybe_log_debug_request(body: dict, request: web.Request, sid: str) -> None:
+    mode = os.environ.get(_DEBUG_REQUEST_ENV, "").strip().lower()
+    if mode in {"", "0", "false", "off", "none"}:
+        return
+    try:
+        max_chars = int(os.environ.get(_DEBUG_MAX_CHARS_ENV, "12000"))
+    except ValueError:
+        max_chars = 12000
+    payload: Any = body if mode == "full" else _debug_request_summary(body, request, sid)
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"...<truncated {len(text) - max_chars} chars>"
+    logger.info("[anthropic_adapter] request_body_%s %s", "full" if mode == "full" else "summary", text)
+
+
 async def _handle_request(request: web.Request) -> web.StreamResponse:
     body = await request.json()
     sid = _request_session_id(request)
+    _maybe_log_debug_request(body, request, sid)
     adapter = request.app[ADAPTER_KEY]
     if sid in adapter.closed:  # session drained; refuse stragglers
         return web.Response(status=503, text="session closed")

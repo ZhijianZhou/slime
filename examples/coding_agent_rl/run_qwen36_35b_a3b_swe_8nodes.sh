@@ -153,6 +153,11 @@ ROLLOUT_ARGS=(
    --rollout-max-context-len ${MAX_CONTEXT_LEN}
    --rollout-max-response-len ${MAX_GEN_LEN}
    --rollout-temperature 1.0
+   --rollout-top-p 1.0
+   --rollout-top-k -1
+   --eval-temperature 0.6
+   --eval-top-p 0.95
+   --eval-top-k 20
    --rollout-stop-token-ids 248046 248044
    --num-steps-per-rollout 1
    --global-batch-size 64

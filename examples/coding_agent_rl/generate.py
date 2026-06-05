@@ -80,6 +80,30 @@ SHIM_BIND_HOST = os.environ.get("SHIM_BIND_HOST", "0.0.0.0")
 SHIM_PORT = int(os.environ.get("SHIM_PORT", "18001"))
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    return default if raw is None or raw == "" else float(raw)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    return default if raw is None or raw == "" else int(raw)
+
+
+def sampling_overrides_for_mode(*, evaluation: bool) -> dict[str, Any]:
+    """Authoritative coding-agent sampling profile.
+
+    Claude Code can omit or hard-code sampling knobs. Keep the train/eval
+    recipes on the rollout side and apply them after request-body parameters.
+    """
+    prefix = "SWE_EVAL" if evaluation else "SWE_TRAIN"
+    return {
+        "temperature": _env_float(f"{prefix}_TEMPERATURE", 0.6 if evaluation else 1.0),
+        "top_p": _env_float(f"{prefix}_TOP_P", 0.95 if evaluation else 1.0),
+        "top_k": _env_int(f"{prefix}_TOP_K", 20 if evaluation else -1),
+    }
+
+
 def _public_adapter_url(port: int) -> str:
     public_url = os.environ.get("SLIME_ADAPTER_PUBLIC_URL", "").strip().rstrip("/")
     if public_url:
@@ -153,6 +177,8 @@ def _start_session(
     sample: Sample,
     md: dict[str, Any],
     sampling_params: dict[str, Any],
+    *,
+    evaluation: bool = False,
 ) -> str:
     # claude-code inside the sandbox dials back to the adapter with this
     # session_id (passed as the Bearer token) so its turns are grouped under
@@ -168,6 +194,7 @@ def _start_session(
     state.adapter.open_session(
         session_id,
         sampling_defaults=sampling_params,
+        sampling_overrides=sampling_overrides_for_mode(evaluation=evaluation),
         max_context_tokens=state.max_context_len,
     )
     return session_id
@@ -223,7 +250,7 @@ def _merge_samples(
 # The four calls inside the timeout are the high-level rollout recipe:
 # run_claude_code -> git_diff -> sandbox.evaluate -> merge_samples.
 # ---------------------------------------------------------------------------
-async def generate(args, sample: Sample, sampling_params: dict[str, Any]):
+async def generate(args, sample: Sample, sampling_params: dict[str, Any], evaluation: bool = False):
     """Per-sample agent function with wall-clock guard. See
     SWE_GENERATE_GUARD_SEC docstring above."""
     state = _State(args)
@@ -232,7 +259,7 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any]):
         return _abort_result(sample, "missing_image_or_workdir")
 
     instance_id = md["instance_id"]
-    session_id = _start_session(state, sample, md, sampling_params)
+    session_id = _start_session(state, sample, md, sampling_params, evaluation=evaluation)
     t0 = time.time()
     try:
         async with asyncio.timeout(SWE_GENERATE_GUARD_SEC):

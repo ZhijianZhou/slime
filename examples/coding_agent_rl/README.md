@@ -81,6 +81,12 @@ ROLLOUT_ARGS=(
    --n-samples-per-prompt 8
    --rollout-max-context-len 96000
    --rollout-max-response-len 32768
+   --rollout-temperature 1.0
+   --rollout-top-p 1.0
+   --rollout-top-k -1
+   --eval-temperature 0.6
+   --eval-top-p 0.95
+   --eval-top-k 20
    --rollout-stop-token-ids 248046 248044
    --save-debug-rollout-data "${RUN_ROOT}/rollout_dumps/rollout_{rollout_id}.pt"
 )
@@ -114,6 +120,8 @@ All set in the launcher; tune per cluster.
 | `SWE_BOOT_CONCURRENCY` | `6` | Cap on simultaneous sandbox boots (eases h2/SSL long-tail). |
 | `SWE_CLAUDE_EXTRA_ARGS` | (see launcher) | Extra flags appended to the `claude` CLI invocation — registers the read-only `investigator` sub-agent, disables `WebFetch`/`WebSearch`, disables slash commands. |
 | `SWE_CC_PROMPT` | unset | Optional override for the user-turn prompt. Setting this to require sub-agent dispatch is the most reliable way to maximize fan-out. |
+| `SWE_TRAIN_TEMPERATURE` / `SWE_TRAIN_TOP_P` / `SWE_TRAIN_TOP_K` | `1.0` / `1.0` / `-1` | Authoritative train sampling profile applied by the adapter after Claude Code request-body params. |
+| `SWE_EVAL_TEMPERATURE` / `SWE_EVAL_TOP_P` / `SWE_EVAL_TOP_K` | `0.6` / `0.95` / `20` | Authoritative validation/eval sampling profile applied by the adapter after Claude Code request-body params. |
 
 AGS uses two separate concurrency limits. `SWE_BOOT_CONCURRENCY` only gates
 sandbox creation plus toolchain provisioning, and is released before the agent
@@ -131,6 +139,12 @@ the emitted segments and does not drop them for length.
 The Anthropic adapter reuses `--sglang-tool-call-parser` and
 `--sglang-reasoning-parser` for output parsing, so those flags must match the
 served model.
+
+Claude Code can omit or hard-code sampling knobs in `/v1/messages`. The
+coding-agent adapter therefore applies the train/eval profile as final
+overrides before calling SGLang. This matches the old recorder profile policy:
+training uses the exploratory `temperature=1.0, top_p=1.0, top_k=-1`; validation
+uses the precise `temperature=0.6, top_p=0.95, top_k=20`.
 
 ## String-in, Token-out Trajectories
 

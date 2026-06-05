@@ -51,6 +51,7 @@ SWE_AGS_NODE_PACKAGE = os.environ.get("SWE_AGS_NODE_PACKAGE", "node-v20.18.1-lin
 SWE_AGS_CC_PREFIX_PACKAGE = os.environ.get("SWE_AGS_CC_PREFIX_PACKAGE", "cc-prefix-2.1.104-linux-x64.tar.gz")
 SWE_AGS_NODE_DIR = os.environ.get("SWE_AGS_NODE_DIR", "/opt/node-cos")
 SWE_AGS_CC_DIR = os.environ.get("SWE_AGS_CC_DIR", "/opt/cc-cos")
+SWE_AGS_TCP_SLOW_START_AFTER_IDLE = os.environ.get("SWE_AGS_TCP_SLOW_START_AFTER_IDLE", "0").strip()
 SWE_CC_MODEL = os.environ.get("SWE_CC_MODEL", "slime-actor")
 CC_PROMPT = os.environ.get(
     "SWE_CC_PROMPT",
@@ -157,7 +158,11 @@ async def boot_agent_sandbox(image: str) -> AsyncIterator[Sandbox]:
 
 async def install_toolchain(sb: Sandbox) -> None:
     """Install Node and Claude Code for the selected sandbox backend."""
-    if isinstance(sb, AGSSandbox) and SWE_TOOLCHAIN_INSTALL_MODE in {"auto", "cos"}:
+    is_ags = isinstance(sb, AGSSandbox)
+    if is_ags:
+        await tune_ags_tcp_slow_start_after_idle(sb)
+
+    if is_ags and SWE_TOOLCHAIN_INSTALL_MODE in {"auto", "cos"}:
         try:
             await install_ags_cos_toolchain(sb)
             return
@@ -171,6 +176,37 @@ async def install_toolchain(sb: Sandbox) -> None:
         return
     await install_node22(sb, SWE_HOST_NODE_TARBALL)
     await install_claude_code(sb, SWE_HOST_CC_TARBALL)
+
+
+async def tune_ags_tcp_slow_start_after_idle(sb: Sandbox) -> None:
+    """Best-effort WAN upload tuning for AGS Claude Code traffic.
+
+    Claude Code resends a large conversation body every turn. On long RTT
+    paths, Linux's default tcp_slow_start_after_idle=1 can reset cwnd between
+    turns and make each upload re-pay slow start. If the sandbox allows it,
+    keep the warmed cwnd across idle gaps. Failure is non-fatal.
+    """
+    value = SWE_AGS_TCP_SLOW_START_AFTER_IDLE
+    if value == "" or value.lower() in {"skip", "off", "false", "none"}:
+        return
+    cmd = (
+        "set +e; "
+        f"sysctl -w net.ipv4.tcp_slow_start_after_idle={shlex.quote(value)} 2>/dev/null "
+        "|| echo 'sysctl -w failed'; "
+        "echo -n 'tcp_slow_start_after_idle='; "
+        "cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null "
+        "|| echo '?'"
+    )
+    try:
+        ec, out, err = await sb.exec(cmd, user="root", timeout=30, check=False)
+        logger.info(
+            "[coding_agent_rl] AGS tcp_slow_start_after_idle tune rc=%s stdout=%s stderr=%s",
+            ec,
+            out.strip()[-120:],
+            err.strip()[-120:],
+        )
+    except Exception as e:
+        logger.warning("[coding_agent_rl] AGS tcp_slow_start_after_idle tune failed: %s", e)
 
 
 async def install_ags_cos_toolchain(sb: Sandbox) -> None:

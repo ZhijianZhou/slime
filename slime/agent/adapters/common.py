@@ -57,6 +57,7 @@ class BaseAdapter:
         sid: str,
         *,
         sampling_defaults: dict | None = None,
+        sampling_overrides: dict | None = None,
         max_context_tokens: int = 0,
     ) -> None:
         register_session(
@@ -64,6 +65,7 @@ class BaseAdapter:
             sid,
             self.session_cls,
             sampling_defaults=sampling_defaults,
+            sampling_overrides=sampling_overrides,
             max_context_tokens=max_context_tokens,
         )
 
@@ -139,12 +141,14 @@ def register_session(
     session_factory: Callable[[], Any],
     *,
     sampling_defaults: dict | None = None,
+    sampling_overrides: dict | None = None,
     max_context_tokens: int = 0,
 ) -> None:
     if sid in store:
         raise ValueError(f"session_id {sid!r} already exists; sids must be unique per agent run")
     session = store[sid] = session_factory()
     session.sampling_defaults = dict(sampling_defaults or {})
+    session.sampling_overrides = dict(sampling_overrides or {})
     session.max_context_tokens = int(max_context_tokens or 0)
 
 
@@ -165,6 +169,8 @@ def _sampling_params(session: Any, body: dict, *, max_token_keys: tuple[str, ...
     for src_k, dst_k in (("temperature", "temperature"), ("top_p", "top_p"), ("top_k", "top_k")):
         if src_k in body:
             sp[dst_k] = body[src_k]
+
+    sp.update(getattr(session, "sampling_overrides", None) or {})
 
     for key in stop_keys:
         if body.get(key):

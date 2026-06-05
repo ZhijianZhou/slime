@@ -122,6 +122,69 @@ For `rollout_batch_size=2` and `n_samples_per_prompt=4`, the rollout has 8
 trials. Use `SWE_BOOT_CONCURRENCY=2` and `--sglang-server-concurrency 4` to
 allow only 2 simultaneous AGS boots while up to 4 already-booted trials run.
 
+## Sampling profiles
+
+Use different sampling profiles for train and validation/eval:
+
+| Mode | Temperature | Top-p | Top-k |
+| --- | ---: | ---: | ---: |
+| Train rollout | `1.0` | `1.0` | `-1` |
+| Validation/eval | `0.6` | `0.95` | `20` |
+
+The coding-agent adapter applies these as final overrides after Claude Code's
+`/v1/messages` body, because Claude Code can omit or hard-code sampling knobs.
+Override only through the corresponding env vars:
+`SWE_TRAIN_TEMPERATURE`, `SWE_TRAIN_TOP_P`, `SWE_TRAIN_TOP_K`,
+`SWE_EVAL_TEMPERATURE`, `SWE_EVAL_TOP_P`, and `SWE_EVAL_TOP_K`.
+
+## Timeout defaults
+
+Current defaults:
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `SLIME_AGENT_AGS_BOOT_TIMEOUT_SEC` | `600s` | AGS deployment startup timeout. `AGSSandbox.__aenter__` wraps startup with `startup_timeout + 60`, so the default outer wait is about `660s`. |
+| `SLIME_AGENT_AGS_RUNTIME_TIMEOUT_SEC` | `600s` | Runtime timeout passed into the AGS config. |
+| `SLIME_AGENT_AGS_TIMEOUT` | `30m` | AGS config timeout/lifetime field. |
+| `SWE_BOOT_RETRIES` | `2` | Number of boot/provision attempts in `boot_agent_sandbox()`. |
+| `SWE_BOOT_CONCURRENCY` | code `16`, launcher `6` | Simultaneous sandbox boot/provision cap. The official launcher exports `6` unless overridden. |
+| COS toolchain install timeout | `180s` | `install_ags_cos_toolchain()` command timeout. |
+| host tarball install timeout | `180s` | Non-COS Node/Claude Code install command timeout. |
+| `SWE_TIME_BUDGET_SEC` | `1800s` | Claude Code agent run budget. |
+| `SWE_EVAL_TIMEOUT_SEC` | `600s` | Eval sandbox test execution timeout. |
+| `SWE_GENERATE_GUARD_SEC` | auto `2580s` | Total `generate()` wall-clock guard. Auto value is `SWE_TIME_BUDGET_SEC + SWE_EVAL_TIMEOUT_SEC + 180`. |
+
+## AGS TCP upload tuning
+
+All AGS experiments must keep this setting enabled:
+
+```bash
+export SWE_AGS_TCP_SLOW_START_AFTER_IDLE=0
+```
+
+Claude Code sends the full conversation body on each `/v1/messages` turn. On a
+long RTT path such as AGS Guangzhou to an ALB-backed adapter, the default Linux
+`net.ipv4.tcp_slow_start_after_idle=1` can reset the sender congestion window
+between turns after local tool execution or model generation idle time.
+
+For AGS sandboxes, `examples/coding_agent_rl/sandbox.py` now best-effort runs:
+
+```bash
+sysctl -w net.ipv4.tcp_slow_start_after_idle=0
+```
+
+This is AGS-only, non-fatal, and does not run for E2B. It is required for
+normal AGS rollout/smoke runs because Claude Code repeatedly uploads large
+request bodies across the WAN. Disable it only for an explicit A/B diagnostic,
+and record that the run is intentionally using the slower default:
+
+```bash
+export SWE_AGS_TCP_SLOW_START_AFTER_IDLE=off
+```
+
+The original AGS smoke experiment measured server-side request-body receive
+time improving from about `0.93s` to `0.22s` after this tune.
+
 ## Verification commands
 
 Run the local/unit checks inside the training Docker container:
