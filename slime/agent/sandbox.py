@@ -9,12 +9,15 @@ one sandbox provider.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
 import os
+import shlex
+import sys
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +61,53 @@ def _getenv(*names: str, default: str = "") -> str:
         if value is not None and value.strip():
             return value
     return default
+
+
+def load_env_file(path: str | Path, *, override: bool = False) -> None:
+    """Load simple KEY=VALUE env files.
+
+    Supports both ordinary ``.env`` files and the existing ``.cos_ags.conf``
+    style used by the AGS tooling. Lower-case Tencent credential keys are
+    mirrored to the env names used by SWE-ReX.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"env file not found: {p}")
+
+    aliases = {
+        "secret_id": ("AGS_SECRET_ID", "TENCENT_SECRET_ID"),
+        "secret_key": ("AGS_SECRET_KEY", "TENCENT_SECRET_KEY"),
+        "region": ("AGS_REGION",),
+    }
+    for raw_line in p.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("[") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().removeprefix("export ").strip()
+        value = value.strip().strip('"').strip("'")
+        if not key:
+            continue
+        if override or key not in os.environ:
+            os.environ[key] = value
+        for alias in aliases.get(key, ()):
+            if override or alias not in os.environ:
+                os.environ[alias] = value
+
+
+def sandbox_backend_from_env(default: str = "e2b") -> str:
+    """Return the configured agent sandbox backend name."""
+    return _getenv("SLIME_AGENT_SANDBOX_BACKEND", "SWE_SANDBOX_BACKEND", default=default).strip().lower()
+
+
+def make_sandbox(image: str, *, backend: str | None = None) -> Sandbox:
+    """Factory for agent sandbox backends."""
+    name = (backend or sandbox_backend_from_env()).strip().lower()
+    if name == "e2b":
+        return E2BSandbox(image)
+    if name == "ags":
+        return AGSSandbox(image)
+    raise ValueError(f"unknown sandbox backend {name!r}; expected 'e2b' or 'ags'")
 
 
 class E2BSandbox:
@@ -277,5 +327,266 @@ class E2BSandbox:
                 f"read_file({sandbox_path})",
                 lambda: self._sb.files.read(sandbox_path, user=user),
             )
+        except Exception:
+            return ""
+
+
+class AGSSandbox:
+    """Async sandbox backend backed by Tencent AGS via SWE-ReX.
+
+    The backend intentionally depends only on the shared :class:`Sandbox`
+    contract. Large toolchain artifacts should be read from the AGS mounted COS
+    volume; ``write_file`` is implemented for small control files (prompts,
+    patches, launch scripts) via base64 materialisation.
+    """
+
+    env_file_env = ("SLIME_AGENT_SANDBOX_ENV_FILE", "SWE_SANDBOX_ENV_FILE")
+    ags_env_file_env = ("SLIME_AGENT_AGS_ENV_FILE", "AGS_ENV_FILE", "AGS_ENV_FILE_PATH")
+
+    default_harness_root = "/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/harness"
+    default_swe_rex_root = "/mnt/fsx-c/youtu-agent/zhijianzhou/sandbox/SWE-ReX/src"
+    default_tool_id = "sdt-2zrjzxyl"
+    default_role_arn = "qcs::cam::uin/100034032793:roleName/AGS_cam"
+    default_region = "ap-guangzhou"
+    default_domain = "ap-guangzhou.tencentags.com"
+    default_http_endpoint = "ags.tencentcloudapi.com"
+    default_runtime_timeout = 600.0
+    default_startup_timeout = 600.0
+    default_timeout = "30m"
+    default_cpu = "2"
+    default_memory = "4Gi"
+    default_port = 8000
+    rpc_backoff_base_sec = 1.0
+
+    def __init__(
+        self,
+        image: str,
+        *,
+        rpc_retries: int | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> None:
+        self.image = image
+        self.rpc_retries = rpc_retries if rpc_retries is not None else self._rpc_retries_from_env()
+        self.config_override = dict(config or {})
+        self._deployment = None
+        self._rex_command_cls = None
+        self.sandbox_id = ""
+
+    @classmethod
+    def _rpc_retries_from_env(cls) -> int:
+        return int(_getenv("SLIME_AGENT_AGS_RPC_RETRIES", "SLIME_AGENT_SANDBOX_RPC_RETRIES", default="3"))
+
+    @staticmethod
+    def _env_value(name: str, fallback: str | None = None, default: str = "") -> str:
+        value = os.environ.get(name, "")
+        if value:
+            return value
+        return os.environ.get(fallback, default) if fallback else default
+
+    @classmethod
+    def _load_config_env_files(cls) -> None:
+        for env_name in cls.env_file_env:
+            value = os.environ.get(env_name, "")
+            if value.strip():
+                load_env_file(value)
+                break
+        for env_name in cls.ags_env_file_env:
+            value = os.environ.get(env_name, "")
+            if value.strip():
+                load_env_file(value)
+                break
+
+    @classmethod
+    def _runtime_imports(cls):
+        harness_root = Path(_getenv("SLIME_AGENT_AGS_HARNESS_ROOT", default=cls.default_harness_root))
+        claude_agent_src = harness_root / "claude_agent" / "src"
+        swe_rex_root = Path(_getenv("SWE_REX_ROOT", "SLIME_AGENT_AGS_SWE_REX_ROOT", default=cls.default_swe_rex_root))
+        for path in (claude_agent_src, swe_rex_root):
+            path_s = str(path)
+            if path_s not in sys.path:
+                sys.path.insert(0, path_s)
+        try:
+            from claude_agent.swe_bench.helpers import DEFAULT_AGS_CONFIG  # type: ignore
+            from claude_agent.tools.swerex_bash import create_swerex_deployment  # type: ignore
+            from swerex.runtime.abstract import Command as RexCommand  # type: ignore
+        except BaseException as e:
+            raise RuntimeError(
+                "failed to import AGS/SWE-ReX runtime. Set "
+                "SLIME_AGENT_AGS_HARNESS_ROOT and SWE_REX_ROOT if the defaults "
+                "do not match this machine."
+            ) from e
+        return DEFAULT_AGS_CONFIG, create_swerex_deployment, RexCommand
+
+    @classmethod
+    def _required_env(cls, name: str, fallback: str | None = None) -> str:
+        value = cls._env_value(name, fallback)
+        if value:
+            return value
+        suffix = f" or {fallback}" if fallback else ""
+        raise RuntimeError(f"missing required env var: {name}{suffix}")
+
+    def _build_config(self, defaults: dict[str, Any]) -> dict[str, Any]:
+        cfg = dict(defaults)
+        cfg.update(
+            {
+                "http_endpoint": self._env_value("SLIME_AGENT_AGS_HTTP_ENDPOINT", default=self.default_http_endpoint),
+                "secret_id": self._required_env("AGS_SECRET_ID", "TENCENT_SECRET_ID"),
+                "secret_key": self._required_env("AGS_SECRET_KEY", "TENCENT_SECRET_KEY"),
+                "role_arn": self._env_value("SLIME_AGENT_AGS_ROLE_ARN", "AGS_ROLE_ARN", self.default_role_arn),
+                "region": self._env_value("SLIME_AGENT_AGS_REGION", "AGS_REGION", self.default_region),
+                "domain": self._env_value("SLIME_AGENT_AGS_DOMAIN", "AGS_DOMAIN", self.default_domain),
+                "tool_id": self._env_value("SLIME_AGENT_AGS_TOOL_ID", "AGS_TOOL_ID", self.default_tool_id),
+                "image": self.image,
+                "image_registry_type": self._env_value("SLIME_AGENT_AGS_IMAGE_REGISTRY_TYPE", default="enterprise"),
+                "timeout": self._env_value("SLIME_AGENT_AGS_TIMEOUT", default=self.default_timeout),
+                "startup_timeout": float(
+                    self._env_value("SLIME_AGENT_AGS_BOOT_TIMEOUT_SEC", default=str(self.default_startup_timeout))
+                ),
+                "runtime_timeout": float(
+                    self._env_value("SLIME_AGENT_AGS_RUNTIME_TIMEOUT_SEC", default=str(self.default_runtime_timeout))
+                ),
+                "cpu": self._env_value("SLIME_AGENT_AGS_CPU", default=self.default_cpu),
+                "memory": self._env_value("SLIME_AGENT_AGS_MEMORY", default=self.default_memory),
+                "port": int(self._env_value("SLIME_AGENT_AGS_PORT", default=str(self.default_port))),
+            }
+        )
+        cfg.update(self.config_override)
+        return cfg
+
+    @staticmethod
+    def _is_transient_rpc_error(e: BaseException) -> bool:
+        name = type(e).__name__
+        if name in {
+            "TimeoutError",
+            "ReadTimeout",
+            "WriteTimeout",
+            "ConnectTimeout",
+            "ConnectionError",
+            "ConnectError",
+            "ReadError",
+            "WriteError",
+            "RemoteProtocolError",
+            "RuntimeError",
+        }:
+            msg = str(e).lower()
+            return any(
+                p in msg
+                for p in ("timeout", "temporar", "connection", "endpoint", "not ready", "try again", "reset")
+            )
+        return False
+
+    async def _rpc_retry(self, op_name: str, coro_factory):
+        last_err = None
+        for attempt in range(self.rpc_retries):
+            try:
+                return await coro_factory()
+            except Exception as e:
+                if not self._is_transient_rpc_error(e):
+                    raise
+                last_err = e
+                if attempt + 1 < self.rpc_retries:
+                    backoff = self.rpc_backoff_base_sec * (2**attempt)
+                    logger.debug(
+                        "[agent.sandbox.ags] %s transient %s, retry %d/%d in %.1fs: %s",
+                        op_name,
+                        type(e).__name__,
+                        attempt + 1,
+                        self.rpc_retries,
+                        backoff,
+                        str(e)[:120],
+                    )
+                    await asyncio.sleep(backoff)
+        assert last_err is not None
+        raise last_err
+
+    async def __aenter__(self) -> AGSSandbox:
+        try:
+            self._load_config_env_files()
+            defaults, create_swerex_deployment, rex_command_cls = self._runtime_imports()
+            self._rex_command_cls = rex_command_cls
+            cfg = self._build_config(defaults)
+            startup_timeout = float(cfg.get("startup_timeout") or self.default_startup_timeout)
+            async with asyncio.timeout(startup_timeout + 60):
+                self._deployment = await create_swerex_deployment("tencentags", cfg)
+            self.sandbox_id = str(
+                getattr(self._deployment, "instance_id", None)
+                or getattr(self._deployment, "sandbox_id", None)
+                or ""
+            )
+            return self
+        except SystemExit as e:
+            raise RuntimeError(f"AGS sandbox startup exited: {e}") from None
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        try:
+            if self._deployment is not None:
+                await self._deployment.stop()
+        except Exception as e:
+            logger.warning("[agent.sandbox.ags] stop %s failed: %s", self.sandbox_id, e)
+
+    @staticmethod
+    def _shell_quote_cmd(cmd: str, *, user: str, env: dict[str, str] | None) -> str:
+        exports = ""
+        if env:
+            exports = " ".join(f"export {k}={shlex.quote(str(v))};" for k, v in env.items())
+        body = f"{exports} {cmd}".strip()
+        if user and user != "root":
+            return f"runuser -u {shlex.quote(user)} -- bash -lc {shlex.quote(body)}"
+        return body
+
+    async def exec(
+        self,
+        cmd: str,
+        *,
+        user: str = "root",
+        env: dict[str, str] | None = None,
+        timeout: int = 120,
+        check: bool = False,
+    ) -> ExecResult:
+        if self._deployment is None or self._rex_command_cls is None:
+            raise RuntimeError("AGSSandbox is not started")
+
+        full_cmd = self._shell_quote_cmd(cmd, user=user, env=env)
+
+        async def _do():
+            return await self._deployment.runtime.execute(
+                self._rex_command_cls(
+                    command=full_cmd,
+                    shell=True,
+                    check=False,
+                    timeout=timeout,
+                    merge_output_streams=False,
+                )
+            )
+
+        res = await self._rpc_retry(f"exec({cmd[:60]!r})", _do)
+        exit_code = int(getattr(res, "exit_code", 0))
+        stdout = getattr(res, "stdout", "") or ""
+        stderr = getattr(res, "stderr", "") or ""
+        if check and exit_code != 0:
+            raise RuntimeError(f"ags exec failed (exit={exit_code}): {cmd[:120]}\n{stderr[:400]}")
+        return exit_code, stdout, stderr
+
+    async def write_file(self, sandbox_path: str, content: FileContent, *, user: str = "root") -> None:
+        if isinstance(content, Path):
+            data = content.read_bytes()
+        elif isinstance(content, str):
+            data = content.encode("utf-8")
+        else:
+            data = bytes(content)
+        b64 = base64.b64encode(data).decode("ascii")
+        quoted_path = shlex.quote(sandbox_path)
+        cmd = (
+            f"mkdir -p $(dirname {quoted_path}) && "
+            f"printf %s {shlex.quote(b64)} | base64 -d > {quoted_path}"
+        )
+        if user != "root":
+            cmd += f" && chown {shlex.quote(user)}:{shlex.quote(user)} {quoted_path}"
+        await self.exec(cmd, user="root", timeout=120, check=True)
+
+    async def read_file(self, sandbox_path: str, *, user: str = "root") -> str:
+        try:
+            ec, out, _ = await self.exec(f"cat {shlex.quote(sandbox_path)}", user=user, timeout=120, check=False)
+            return out if ec == 0 else ""
         except Exception:
             return ""

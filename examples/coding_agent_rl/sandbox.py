@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from slime.agent.sandbox import E2BSandbox, Sandbox
+from slime.agent.sandbox import AGSSandbox, Sandbox, make_sandbox
 
 
 logger = logging.getLogger(__name__)
@@ -44,6 +44,13 @@ SWE_HOST_CC_TARBALL = Path(
 )
 SWE_BOOT_CONCURRENCY = int(os.environ.get("SWE_BOOT_CONCURRENCY", "16"))
 SWE_BOOT_RETRIES = int(os.environ.get("SWE_BOOT_RETRIES", "2"))
+SWE_TOOLCHAIN_INSTALL_MODE = os.environ.get("SWE_TOOLCHAIN_INSTALL_MODE", "auto").strip().lower()
+SWE_AGS_COS_MOUNT = os.environ.get("SWE_AGS_COS_MOUNT", "/mnt/code_agent")
+SWE_AGS_NODE_PACKAGE = os.environ.get("SWE_AGS_NODE_PACKAGE", "node-v20.18.1-linux-x64.tar.xz")
+SWE_AGS_CC_PREFIX_PACKAGE = os.environ.get("SWE_AGS_CC_PREFIX_PACKAGE", "cc-prefix-2.1.104-linux-x64.tar.gz")
+SWE_AGS_NODE_DIR = os.environ.get("SWE_AGS_NODE_DIR", "/opt/node-cos")
+SWE_AGS_CC_DIR = os.environ.get("SWE_AGS_CC_DIR", "/opt/cc-cos")
+SWE_CC_MODEL = os.environ.get("SWE_CC_MODEL", "slime-actor")
 CC_PROMPT = os.environ.get(
     "SWE_CC_PROMPT",
     "Read PROBLEM_STATEMENT.md in the current directory and resolve the issue. "
@@ -59,13 +66,13 @@ _BOOT_SEM: asyncio.Semaphore | None = None
 # Sandbox bootstrap (Node + Claude Code + agent user)
 # ---------------------------------------------------------------------------
 @asynccontextmanager
-async def boot_agent_sandbox(image: str) -> AsyncIterator[E2BSandbox]:
-    """Boot a fresh E2B sandbox and install the Claude Code toolchain.
+async def boot_agent_sandbox(image: str) -> AsyncIterator[Sandbox]:
+    """Boot a fresh sandbox and install the Claude Code toolchain.
 
     This is the provisioning wrapper for the work sandbox: create the sandbox
-    from the dataset image, install Node 22 + Claude Code CLI from host
-    tarballs, retry transient boot/install failures, and close the sandbox when
-    the caller leaves the context.
+    from the dataset image, install Node + Claude Code, retry transient
+    boot/install failures, and close the sandbox when the caller leaves the
+    context.
     """
     global _BOOT_SEM
     if _BOOT_SEM is None:
@@ -74,13 +81,12 @@ async def boot_agent_sandbox(image: str) -> AsyncIterator[E2BSandbox]:
     sb = None
     last_err: Exception | None = None
     for attempt in range(SWE_BOOT_RETRIES):
-        cand = E2BSandbox(image)
+        cand = make_sandbox(image)
         try:
             async with _BOOT_SEM:
                 await cand.__aenter__()
                 try:
-                    await install_node22(cand, SWE_HOST_NODE_TARBALL)
-                    await install_claude_code(cand, SWE_HOST_CC_TARBALL)
+                    await install_toolchain(cand)
                 except BaseException:
                     await cand.__aexit__(None, None, None)
                     raise
@@ -103,6 +109,47 @@ async def boot_agent_sandbox(image: str) -> AsyncIterator[E2BSandbox]:
         yield sb
     finally:
         await sb.__aexit__(None, None, None)
+
+
+async def install_toolchain(sb: Sandbox) -> None:
+    """Install Node and Claude Code for the selected sandbox backend."""
+    if isinstance(sb, AGSSandbox) and SWE_TOOLCHAIN_INSTALL_MODE in {"auto", "cos"}:
+        try:
+            await install_ags_cos_toolchain(sb)
+            return
+        except Exception:
+            if SWE_TOOLCHAIN_INSTALL_MODE == "cos":
+                raise
+            logger.warning("[coding_agent_rl] AGS COS toolchain install failed; falling back to host tarballs")
+
+    if SWE_TOOLCHAIN_INSTALL_MODE == "image":
+        await sb.exec("node --version && npm --version && claude --version", user="root", timeout=60, check=True)
+        return
+    await install_node22(sb, SWE_HOST_NODE_TARBALL)
+    await install_claude_code(sb, SWE_HOST_CC_TARBALL)
+
+
+async def install_ags_cos_toolchain(sb: Sandbox) -> None:
+    """Install Node + Claude Code from AGS mounted COS packages."""
+    node_pkg = shlex.quote(f"{SWE_AGS_COS_MOUNT.rstrip('/')}/{SWE_AGS_NODE_PACKAGE}")
+    cc_pkg = shlex.quote(f"{SWE_AGS_COS_MOUNT.rstrip('/')}/{SWE_AGS_CC_PREFIX_PACKAGE}")
+    node_dir = shlex.quote(SWE_AGS_NODE_DIR)
+    cc_dir = shlex.quote(SWE_AGS_CC_DIR)
+    await sb.exec(
+        "set -euxo pipefail && "
+        f"test -r {node_pkg} && test -r {cc_pkg} && "
+        f"rm -rf {node_dir} {cc_dir} && mkdir -p {node_dir} {cc_dir} && "
+        f"tar -xJf {node_pkg} -C {node_dir} --strip-components=1 && "
+        f"tar -xzf {cc_pkg} -C {cc_dir} && "
+        f"ln -sf {SWE_AGS_NODE_DIR}/bin/node /usr/local/bin/node && "
+        f"ln -sf {SWE_AGS_NODE_DIR}/bin/npm /usr/local/bin/npm && "
+        f"ln -sf {SWE_AGS_NODE_DIR}/bin/npx /usr/local/bin/npx && "
+        f"ln -sf {SWE_AGS_CC_DIR}/bin/claude /usr/local/bin/claude && "
+        "hash -r 2>/dev/null || true && node --version && npm --version && claude --version",
+        user="root",
+        timeout=180,
+        check=True,
+    )
 
 
 async def install_node22(sb: Sandbox, host_tarball: Path) -> None:
@@ -246,11 +293,26 @@ async def _spawn_claude_code(
     env = {
         "ANTHROPIC_BASE_URL": adapter_url,
         "ANTHROPIC_AUTH_TOKEN": session_id,
-        "ANTHROPIC_MODEL": "slime-actor",
+        "ANTHROPIC_MODEL": SWE_CC_MODEL,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": SWE_CC_MODEL,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": SWE_CC_MODEL,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": SWE_CC_MODEL,
+        "CLAUDE_CODE_SUBAGENT_MODEL": SWE_CC_MODEL,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
         "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+        "IS_SANDBOX": "1",
     }
+    for key in (
+        "API_TIMEOUT_MS",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "CLAUDE_CODE_DISABLE_THINKING",
+    ):
+        val = os.environ.get(f"SWE_{key}") or os.environ.get(key)
+        if val:
+            env[key] = val
     env_keys = ",".join(env.keys())
     await sb.exec(
         f"runuser -u agent --whitelist-environment={env_keys}"
@@ -312,7 +374,7 @@ async def evaluate(
         logger.warning("[e2b.evaluate] no swepro/eval_cmd; reward=0")
         return 0.0, False, True
 
-    async with E2BSandbox(image) as ev:
+    async with make_sandbox(image) as ev:
         await ensure_agent_user(ev, workdir)
         if swepro:
             await _setup_swepro_assets(ev, swepro)

@@ -67,6 +67,7 @@ class AnthropicAdapter(BaseAdapter):
         )
         self.app.router.add_post("/v1/messages", _handle_request)
         self.app.router.add_post("/v1/messages/count_tokens", _count_tokens)
+        self.app.router.add_get("/health", _ok)
         self.app.router.add_get("/healthz", _ok)
         self.app.router.add_get("/v1/models", _ok)
 

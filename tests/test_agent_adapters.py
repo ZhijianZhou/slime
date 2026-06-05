@@ -125,6 +125,15 @@ def test_session_id_comes_from_protocol_fields_not_custom_header():
 
 
 @pytest.mark.unit
+def test_anthropic_adapter_accepts_alb_health_path():
+    adapter = anthropic.AnthropicAdapter(tokenizer=ToyTokenizer(), sglang_url="http://unused")
+    paths = {resource.canonical for resource in adapter.app.router.resources()}
+
+    assert "/health" in paths
+    assert "/healthz" in paths
+
+
+@pytest.mark.unit
 def test_anthropic_translation_keeps_tool_results_and_tool_schema():
     messages = [
         {"role": "user", "content": [{"type": "text", "text": "hi"}]},

@@ -37,6 +37,7 @@ Env knobs (set in run.sh):
     SWE_EVAL_TIMEOUT_SEC     600   per eval test execution
     SHIM_BIND_HOST           0.0.0.0
     SHIM_PORT                18001
+    SLIME_ADAPTER_PUBLIC_URL full public adapter URL, e.g. http://alb-dns (preferred for ALB)
     SLIME_HEAD_HOST          public host the sandboxes use to reach the adapter (REQUIRED)
 """
 
@@ -79,6 +80,22 @@ SHIM_BIND_HOST = os.environ.get("SHIM_BIND_HOST", "0.0.0.0")
 SHIM_PORT = int(os.environ.get("SHIM_PORT", "18001"))
 
 
+def _public_adapter_url(port: int) -> str:
+    public_url = os.environ.get("SLIME_ADAPTER_PUBLIC_URL", "").strip().rstrip("/")
+    if public_url:
+        return public_url
+    public_host = os.environ.get("SLIME_HEAD_HOST")
+    if not public_host:
+        raise RuntimeError(
+            "SLIME_HEAD_HOST is not set. Export it to the host IP that "
+            "sandboxes can reach for reverse-connection to the Anthropic adapter. "
+            "When using ALB, prefer SLIME_ADAPTER_PUBLIC_URL=http://<alb-dns>. "
+            "Without a reachable adapter URL the sandbox cannot dial back and "
+            "the rollout will silently abort."
+        )
+    return f"http://{public_host}:{port}"
+
+
 # ---------------------------------------------------------------------------
 # Singleton: tokenizer + in-process Anthropic adapter + reducer
 # ---------------------------------------------------------------------------
@@ -89,14 +106,6 @@ class _State(metaclass=SingletonMeta):
         self.tool_parser = getattr(args, "sglang_tool_call_parser", None) or None
         self.reasoning_parser = getattr(args, "sglang_reasoning_parser", None) or None
         sglang_url = f"http://{args.sglang_router_ip}:{args.sglang_router_port}"
-        public_host = os.environ.get("SLIME_HEAD_HOST")
-        if not public_host:
-            raise RuntimeError(
-                "SLIME_HEAD_HOST is not set. Export it to the host IP that "
-                "sandboxes can reach for reverse-connection to the Anthropic adapter. "
-                "Without it the sandbox cannot dial back and the rollout will "
-                "silently abort."
-            )
         self.adapter = AnthropicAdapter(
             tokenizer=self.tokenizer,
             sglang_url=sglang_url,
@@ -115,7 +124,7 @@ class _State(metaclass=SingletonMeta):
             thread_name="anthropic-adapter",
             runner_kwargs={"handler_cancellation": True},
         )
-        self.adapter_url = f"http://{public_host}:{self.app_handle.port}"
+        self.adapter_url = _public_adapter_url(self.app_handle.port)
         logger.info(
             "[coding_agent_rl] tokenizer=%s adapter=%s max_context_len=%s tool_parser=%s reasoning_parser=%s",
             args.hf_checkpoint,

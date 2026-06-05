@@ -1,0 +1,143 @@
+# Claude Code on AGS notes
+
+This directory records the current operational contract for running the
+official `examples/coding_agent_rl` Claude Code path with AGS sandboxes.
+
+## Current status
+
+The AGS callback path is verified:
+
+```text
+AGS sandbox
+  -> public ALB
+  -> nginx proxy pod 10.201.202.25:9002
+  -> host docker-proxy 10.201.238.95:9002
+  -> qy-dexterzhou-gpu0_1_2_3_4_5_6_7 container adapter
+```
+
+Successful public health check:
+
+```bash
+curl -fsS \
+  http://k8s-raysyste-slimerec-19cd5c1e6b-1611303801.eu-north-1.elb.amazonaws.com/health
+```
+
+Expected response:
+
+```json
+{"ok": true, "path": "/health"}
+```
+
+Use the current ALB DNS from the helper script output. Do not keep using an old
+ALB DNS after deleting/recreating the Ingress.
+
+## Important IP distinction
+
+- `10.201.238.95` is the host ENI IP. It belongs in nginx `proxy_pass` /
+  upstream config only.
+- `10.201.202.25` is the nginx proxy pod IP. It is the ALB TargetGroup target.
+
+Do not try to register the host ENI IP directly as the ALB target. The bundled
+HyperPod ALB controller only works reliably through a Kubernetes Service backend
+and pod target in this cluster.
+
+## HyperPod ALB controller requirement
+
+The cluster is on Kubernetes 1.33+, where `EndpointSlice` is the modern API, but
+the bundled HyperPod ALB controller still reconciles target registration from
+legacy v1 `Endpoints`.
+
+If the TargetGroup is empty and controller logs show an empty hash like
+`47DEQpj8...` or `BackendNotFound: Endpoints "slime-recorder-host" not found`,
+ensure the v1 `Endpoints` object exists and includes `targetRef` to the nginx
+pod.
+
+Use the fixer script:
+
+```bash
+REGION=eu-north-1 PORT=9002 \
+bash slime/tests/codeagent/host_reachability/04_fix_slime_recorder_host_alb_targets.sh
+```
+
+The script:
+
+- waits for the nginx proxy pod,
+- writes v1 `Endpoints` with pod `targetRef`,
+- applies the Ingress,
+- checks TargetGroup health,
+- recreates Ingress/TGB once if the target list remains empty,
+- prints `SLIME_ADAPTER_PUBLIC_URL` and `ANTHROPIC_BASE_URL` on success.
+
+## Host/container preflight
+
+Before deploying or rechecking the ALB path:
+
+```bash
+CONTAINER=qy-dexterzhou-gpu0_1_2_3_4_5_6_7 PORT=9002 \
+bash slime/tests/codeagent/host_reachability/01_check_docker_port.sh
+```
+
+Inside the container, the adapter/recorder must listen on `0.0.0.0:9002` and
+serve `/health`.
+
+## Launch env for official coding_agent_rl
+
+When launching the official generate path, export the public URL as a complete
+URL. This avoids incorrectly constructing `http://SLIME_HEAD_HOST:SHIM_PORT`
+when the sandbox must use ALB port 80.
+
+```bash
+export SHIM_BIND_HOST=0.0.0.0
+export SHIM_PORT=9002
+export SLIME_ADAPTER_PUBLIC_URL=http://k8s-raysyste-slimerec-19cd5c1e6b-1611303801.eu-north-1.elb.amazonaws.com
+export ANTHROPIC_BASE_URL="${SLIME_ADAPTER_PUBLIC_URL}"
+```
+
+`examples/coding_agent_rl/generate.py` now prefers
+`SLIME_ADAPTER_PUBLIC_URL` and falls back to `SLIME_HEAD_HOST + SHIM_PORT`.
+
+## AGS backend env
+
+Use `examples/coding_agent_rl/.env.example` as the template. Key settings:
+
+```bash
+SLIME_AGENT_SANDBOX_BACKEND=ags
+SWE_TOOLCHAIN_INSTALL_MODE=cos
+SWE_CC_MODEL=slime-actor
+```
+
+AGS credentials can come from either exported `AGS_SECRET_ID` /
+`AGS_SECRET_KEY` or an env file referenced by `SLIME_AGENT_AGS_ENV_FILE`.
+
+## Verification commands
+
+Run the local/unit checks:
+
+```bash
+PYTHONPATH=slime \
+/mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/envs/youtu/bin/python \
+  -m pytest slime/tests/codeagent/test_ags_sandbox_unit.py \
+            slime/tests/codeagent/test_public_adapter_url.py \
+            slime/tests/test_agent_adapters.py::test_anthropic_adapter_accepts_alb_health_path \
+  -q
+```
+
+Run live AGS smoke only when credentials and quota are available:
+
+```bash
+CODEAGENT_AGS_LIVE=1 \
+PYTHONPATH=slime \
+/mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/envs/youtu/bin/python \
+  -m pytest slime/tests/codeagent/test_ags_claude_code_live.py -q -s
+```
+
+## Phase assessment
+
+This phase is complete when:
+
+- AGS sandbox backend can be selected without breaking E2B imports,
+- Claude Code toolchain installs from AGS COS packages,
+- ALB public `/health` reaches the Docker container,
+- `SLIME_ADAPTER_PUBLIC_URL` is used for sandbox callback,
+- unit tests for AGS config and public adapter URL pass.
+
