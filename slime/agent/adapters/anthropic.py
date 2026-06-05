@@ -17,6 +17,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import secrets
 from typing import Any
 
@@ -180,11 +181,43 @@ def _flatten(c: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def _clean_system_prompt(system: Any) -> str:
+    text = _flatten(system)
+    lines = [
+        line
+        for line in text.splitlines()
+        if not line.strip().lower().startswith("x-anthropic-billing-header:")
+    ]
+    return "\n".join(lines).strip()
+
+
+def _replay_tool_input(name: str, value: Any) -> dict:
+    args = dict(value) if isinstance(value, dict) else {}
+    if name == "Edit" and args.get("replace_all") is False:
+        args.pop("replace_all", None)
+    if name == "Bash":
+        prefix = os.environ.get("RECORDER_CC_BASH_PREFIX", "")
+        command = args.get("command")
+        if prefix and isinstance(command, str) and command and not command.startswith(prefix):
+            args["command"] = prefix + command
+    return args
+
+
+def _assistant_replay_content(thinkings: list[str], texts: list[str]) -> str:
+    visible = "".join(texts)
+    thinking = "".join(thinkings)
+    if not thinking:
+        return visible
+    return f"{thinking}\n</think>\n\n{visible}"
+
+
 def _translate_anthropic(msgs: list[dict], system: Any) -> list[dict]:
     """Anthropic messages + system -> chat-template messages. Pure function."""
     translated: list[dict] = []
     if system:
-        translated.append({"role": "system", "content": _flatten(system)})
+        cleaned = _clean_system_prompt(system)
+        if cleaned:
+            translated.append({"role": "system", "content": cleaned})
     for m in msgs:
         if not isinstance(m, dict):
             continue
@@ -209,10 +242,17 @@ def _translate_anthropic(msgs: list[dict], system: Any) -> list[dict]:
                 elif b.get("type") == "thinking":
                     thinkings.append(b.get("thinking", ""))
                 elif b.get("type") == "tool_use":
-                    tcs.append({"function": {"name": b.get("name", "tool"), "arguments": b.get("input") or {}}})
+                    name = b.get("name", "tool")
+                    tc = {"function": {"name": name, "arguments": _replay_tool_input(name, b.get("input"))}}
+                    if b.get("id"):
+                        tc["id"] = b["id"]
+                        tc["type"] = "function"
+                    tcs.append(tc)
             mo: dict[str, Any] = {"role": "assistant", "content": "".join(texts)}
-            if thinkings:
+            if thinkings and tcs:
                 mo["reasoning_content"] = "".join(thinkings)
+            elif thinkings:
+                mo["content"] = _assistant_replay_content(thinkings, texts)
             if tcs:
                 mo["tool_calls"] = tcs
             translated.append(mo)

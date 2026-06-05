@@ -607,6 +607,75 @@ def test_anthropic_messages_endpoint_streams_blocks_and_records_segments(monkeyp
 
 
 @pytest.mark.unit
+def test_anthropic_translate_strips_claude_code_billing_header():
+    translated = anthropic._translate_anthropic(
+        [{"role": "user", "content": "hi"}],
+        "x-anthropic-billing-header: cch=abc123;\nYou are useful.",
+    )
+
+    assert translated[0] == {"role": "system", "content": "You are useful."}
+    assert translated[1] == {"role": "user", "content": "hi"}
+
+
+@pytest.mark.unit
+def test_anthropic_translate_replays_thinking_blocks_as_original_orphan_think_prefix():
+    translated = anthropic._translate_anthropic(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Plan first."},
+                    {"type": "text", "text": "Now answer."},
+                ],
+            }
+        ],
+        None,
+    )
+
+    assert translated == [{"role": "assistant", "content": "Plan first.\n</think>\n\nNow answer."}]
+
+
+@pytest.mark.unit
+def test_anthropic_translate_repairs_claude_code_tool_use_replay(monkeypatch):
+    monkeypatch.setenv("RECORDER_CC_BASH_PREFIX", "cd /testbed && ")
+
+    translated = anthropic._translate_anthropic(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_edit",
+                        "name": "Edit",
+                        "input": {"file_path": "a.py", "old_string": "x", "new_string": "y", "replace_all": False},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_bash",
+                        "name": "Bash",
+                        "input": {"command": "pytest -q"},
+                    },
+                ],
+            }
+        ],
+        None,
+    )
+
+    calls = translated[0]["tool_calls"]
+    assert calls[0] == {
+        "id": "toolu_edit",
+        "type": "function",
+        "function": {
+            "name": "Edit",
+            "arguments": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+        },
+    }
+    assert calls[1]["id"] == "toolu_bash"
+    assert calls[1]["function"]["arguments"] == {"command": "cd /testbed && pytest -q"}
+
+
+@pytest.mark.unit
 def test_openai_responses_multiturn_uses_sglang_tokens_for_training_segment():
     async def run_case():
         upstream = FakeSGLang(

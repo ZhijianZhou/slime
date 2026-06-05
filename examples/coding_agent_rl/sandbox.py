@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Paths inside the sandbox (avoid clashes with image-shipped paths).
 _PATCH = "/workspace/__cagent_patch__.diff"
 _PRE = "/workspace/__cagent_pre__.sh"
+_EVAL = "/workspace/__cagent_eval__.sh"
 _SWEPRO_DIR = "/workspace/swepro_eval"
 
 SWE_HOST_NODE_TARBALL = Path(
@@ -58,6 +59,41 @@ CC_PROMPT = os.environ.get(
     "tests to verify your fix passes. Do NOT modify PROBLEM_STATEMENT.md and do "
     "NOT commit. When finished, print a one-line summary and exit.",
 )
+
+
+def _testbed_conda_activation_script() -> str:
+    """Activate the SWE-bench testbed env inside AGS/SWE-ReX shell commands.
+
+    SWE-ReX commands inherit its own runtime PATH, so plain ``python`` can
+    resolve to ``/nix/swerex/venv/bin/python`` unless the task env is sourced
+    explicitly. The fallback only prepends miniconda base when the testbed env
+    is absent; doing it after a successful activation would shadow testbed.
+    """
+    return (
+        "# --- Activate SWE-bench conda env ---\n"
+        "set +u\n"
+        "_SLIME_TESTBED_ACTIVE=0\n"
+        "if [ -f /opt/miniconda3/bin/activate ] "
+        "&& [ -d /opt/miniconda3/envs/testbed ]; then\n"
+        "    if source /opt/miniconda3/bin/activate 2>/dev/null "
+        "&& conda activate testbed 2>/dev/null; then\n"
+        "        _SLIME_TESTBED_ACTIVE=1\n"
+        "    fi\n"
+        "fi\n"
+        "if [ \"$_SLIME_TESTBED_ACTIVE\" != \"1\" ] "
+        "&& [ -d /opt/miniconda3/bin ]; then\n"
+        "    export PATH=/opt/miniconda3/bin:$PATH\n"
+        "fi\n"
+    )
+
+
+def _eval_cmd_script_body(workdir: str, cmd: str) -> str:
+    return (
+        "set -e\n"
+        f"cd {shlex.quote(workdir)}\n"
+        f"{_testbed_conda_activation_script()}"
+        f"{cmd}\n"
+    )
 
 _BOOT_SEM: asyncio.Semaphore | None = None
 
@@ -279,6 +315,7 @@ async def _spawn_claude_code(
         "#!/bin/bash\n"
         f"cd {workdir}\n"
         "export HOME=/home/agent\n"
+        f"{_testbed_conda_activation_script()}"
         f"/usr/local/bin/claude -p {json.dumps(prompt)} "
         f"--permission-mode bypassPermissions "
         f"--output-format stream-json --include-partial-messages "
@@ -458,5 +495,7 @@ async def _run_swepro(ev: Sandbox, workdir: str, swepro: dict, timeout: int) -> 
 
 
 async def _run_eval_cmd(ev: Sandbox, workdir: str, cmd: str, timeout: int) -> tuple[float, bool]:
-    ec, _, _ = await ev.exec(f"cd {workdir} && {cmd}", user="agent", check=False, timeout=timeout)
+    await ev.write_file(_EVAL, _eval_cmd_script_body(workdir, cmd), user="agent")
+    await ev.exec(f"chmod 755 {_EVAL}", user="agent", check=False, timeout=30)
+    ec, _, _ = await ev.exec(f"bash {_EVAL}", user="agent", check=False, timeout=timeout)
     return (1.0 if ec == 0 else 0.0), ec == 0
