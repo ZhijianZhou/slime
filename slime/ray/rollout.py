@@ -602,9 +602,7 @@ class RolloutManager:
             # set the same rollout_id on every sibling so the loss reducer counts
             # the rollout once instead of N times.
             _validate_rollout_id_annotated(data)
-            # flatten the data if it is a list of lists
-            while isinstance(data[0], list):
-                data = list(itertools.chain.from_iterable(data))
+            data = _flatten_rollout_samples(data)
 
         return data, metrics
 
@@ -844,6 +842,13 @@ def _validate_rollout_id_annotated(node, depth=0):
         return
     for item in node:
         _validate_rollout_id_annotated(item, depth + 1)
+
+
+def _flatten_rollout_samples(node):
+    if isinstance(node, Sample):
+        return [node]
+    assert isinstance(node, list), f"unexpected rollout output node type: {type(node).__name__}"
+    return list(itertools.chain.from_iterable(_flatten_rollout_samples(item) for item in node))
 
 
 def _allocate_rollout_engine_addr_and_ports_normal(
