@@ -96,6 +96,16 @@ def _eval_cmd_script_body(workdir: str, cmd: str) -> str:
     )
 
 _BOOT_SEM: asyncio.Semaphore | None = None
+_BOOT_SEM_LIMIT: int | None = None
+
+
+def _boot_semaphore() -> asyncio.Semaphore:
+    global _BOOT_SEM, _BOOT_SEM_LIMIT
+    limit = max(1, int(SWE_BOOT_CONCURRENCY))
+    if _BOOT_SEM is None or _BOOT_SEM_LIMIT != limit:
+        _BOOT_SEM = asyncio.Semaphore(limit)
+        _BOOT_SEM_LIMIT = limit
+    return _BOOT_SEM
 
 
 # ---------------------------------------------------------------------------
@@ -110,16 +120,14 @@ async def boot_agent_sandbox(image: str) -> AsyncIterator[Sandbox]:
     boot/install failures, and close the sandbox when the caller leaves the
     context.
     """
-    global _BOOT_SEM
-    if _BOOT_SEM is None:
-        _BOOT_SEM = asyncio.Semaphore(SWE_BOOT_CONCURRENCY)
+    boot_sem = _boot_semaphore()
 
     sb = None
     last_err: Exception | None = None
     for attempt in range(SWE_BOOT_RETRIES):
         cand = make_sandbox(image)
         try:
-            async with _BOOT_SEM:
+            async with boot_sem:
                 await cand.__aenter__()
                 try:
                     await install_toolchain(cand)

@@ -115,6 +115,14 @@ All set in the launcher; tune per cluster.
 | `SWE_CLAUDE_EXTRA_ARGS` | (see launcher) | Extra flags appended to the `claude` CLI invocation — registers the read-only `investigator` sub-agent, disables `WebFetch`/`WebSearch`, disables slash commands. |
 | `SWE_CC_PROMPT` | unset | Optional override for the user-turn prompt. Setting this to require sub-agent dispatch is the most reliable way to maximize fan-out. |
 
+AGS uses two separate concurrency limits. `SWE_BOOT_CONCURRENCY` only gates
+sandbox creation plus toolchain provisioning, and is released before the agent
+starts running. Runtime trial concurrency is still controlled by
+`--sglang-server-concurrency` in the rollout layer. For example,
+`--rollout-batch-size 2 --n-samples-per-prompt 4` creates 8 trials; setting
+`SWE_BOOT_CONCURRENCY=2` and `--sglang-server-concurrency 4` allows at most 2
+simultaneous boots while at most 4 already-booted trials run Claude/eval work.
+
 `--rollout-max-response-len` is the per-turn generation cap passed to each
 SGLang `/generate` call as `max_new_tokens`. `--rollout-max-context-len` is the
 multi-turn prompt+response budget enforced only during generation: each turn

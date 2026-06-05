@@ -52,6 +52,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--generate-guard", type=int, default=1200)
     parser.add_argument("--max-output-tokens", type=int, default=4096)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--swe-boot-concurrency", type=int, default=None)
     parser.add_argument("--disable-thinking", action="store_true")
     parser.add_argument("--require-solved", action="store_true")
     parser.add_argument("--require-trainable", action="store_true", default=True)
@@ -68,6 +69,8 @@ def configure_env(args: argparse.Namespace) -> None:
     os.environ["SWE_TIME_BUDGET_SEC"] = str(args.time_budget)
     os.environ["SWE_EVAL_TIMEOUT_SEC"] = str(args.eval_timeout)
     os.environ["SWE_GENERATE_GUARD_SEC"] = str(args.generate_guard)
+    if args.swe_boot_concurrency is not None:
+        os.environ["SWE_BOOT_CONCURRENCY"] = str(args.swe_boot_concurrency)
     os.environ.setdefault("SWE_API_TIMEOUT_MS", "600000")
     os.environ.setdefault("SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS", str(args.max_output_tokens))
     if args.disable_thinking:

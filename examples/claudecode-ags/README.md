@@ -109,6 +109,19 @@ SWE_CC_MODEL=slime-actor
 AGS credentials can come from either exported `AGS_SECRET_ID` /
 `AGS_SECRET_KEY` or an env file referenced by `SLIME_AGENT_AGS_ENV_FILE`.
 
+## Concurrency limits
+
+AGS has two independent limits:
+
+- `SWE_BOOT_CONCURRENCY` limits sandbox boot plus COS/toolchain provisioning.
+  The slot is released before Claude Code starts running.
+- `--sglang-server-concurrency` limits running rollout trials. A running trial
+  includes Claude Code, diff capture, eval, and cleanup.
+
+For `rollout_batch_size=2` and `n_samples_per_prompt=4`, the rollout has 8
+trials. Use `SWE_BOOT_CONCURRENCY=2` and `--sglang-server-concurrency 4` to
+allow only 2 simultaneous AGS boots while up to 4 already-booted trials run.
+
 ## Verification commands
 
 Run the local/unit checks inside the training Docker container:
