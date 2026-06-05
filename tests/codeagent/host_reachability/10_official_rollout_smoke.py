@@ -70,6 +70,7 @@ def build_args(args: argparse.Namespace) -> SimpleNamespace:
         rollout_batch_size=args.rollout_batch_size,
         over_sampling_batch_size=args.rollout_batch_size,
         sglang_server_concurrency=args.sglang_server_concurrency,
+        rollout_task_timeout_sec=args.rollout_task_timeout_sec,
         rollout_num_engines=1,
         sglang_router_ip=args.sglang_ip,
         sglang_router_port=args.sglang_port,
@@ -183,6 +184,7 @@ def main() -> None:
     parser.add_argument("--rollout-id", type=int, default=0)
     parser.add_argument("--rollout-max-prompt-len", type=int, default=None)
     parser.add_argument("--sglang-server-concurrency", type=int, default=1)
+    parser.add_argument("--rollout-task-timeout-sec", type=float, default=0)
     parser.add_argument("--max-print-samples", type=int, default=4)
     args = parser.parse_args()
     run(args)

@@ -661,6 +661,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
             parser.add_argument(
                 "--n-samples-per-prompt", type=int, default=1, help="Number of responses for each prompt in generation"
             )
+            parser.add_argument(
+                "--rollout-task-timeout-sec",
+                type=float,
+                default=0,
+                help=(
+                    "Optional wall-clock timeout for each sample task inside a prompt group. "
+                    "When exceeded, only that sample is returned as ABORTED with reward 0 and zero loss mask. "
+                    "Set to 0 to disable."
+                ),
+            )
 
             # gbs of the training, note that the gbs is of sample, not of prompts,
             # so if you hope to train 1 step for each rollout, the global_bach_size should be set as
