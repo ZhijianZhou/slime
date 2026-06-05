@@ -320,6 +320,36 @@ async def apply_before_repo_set_cmd(sb: Sandbox, workdir: str, swepro: dict) -> 
     await sb.exec("bash /workspace/swepro_setup/before.sh", user="agent", check=False, timeout=600)
 
 
+async def initialize_swe_workspace(
+    sb: Sandbox,
+    *,
+    workdir: str,
+    swepro: dict | None = None,
+    pre_commands: list[str] | str | None = None,
+    swe_smith_bug_patch: str | None = None,
+    setup_swepro_assets: bool = False,
+) -> bool:
+    """Initialize the SWE workspace baseline before agent or reward execution.
+
+    For SWE-Smith rows the sandbox image starts from a clean repository, while
+    the task expects a buggy repository. Apply the bug-introducing patch here so
+    agent rollout and eval sandboxes share the same baseline.
+    """
+    await ensure_agent_user(sb, workdir)
+    if swepro:
+        if setup_swepro_assets:
+            await _setup_swepro_assets(sb, swepro)
+        await apply_before_repo_set_cmd(sb, workdir, swepro)
+    if pre_commands:
+        await apply_pre_commands(sb, workdir, pre_commands)
+    if swe_smith_bug_patch:
+        bug_applied = await _apply_diff(sb, workdir, swe_smith_bug_patch)
+        if not bug_applied:
+            logger.warning("[coding_agent_rl.initialize_swe_workspace] swe_smith_bug_patch did not apply")
+            return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Agent run (workspace prep + claude-code spawn + done-marker poll)
 # ---------------------------------------------------------------------------
@@ -333,14 +363,19 @@ async def run_claude_code(
     problem_statement: str = "",
     swepro: dict | None = None,
     pre_commands: list[str] | str | None = None,
+    swe_smith_bug_patch: str | None = None,
     prompt: str | None = None,
 ) -> int:
     """Prepare the SWE workspace, write PROBLEM_STATEMENT.md, then run CC."""
-    await ensure_agent_user(sb, workdir)
-    if swepro:
-        await apply_before_repo_set_cmd(sb, workdir, swepro)
-    if pre_commands:
-        await apply_pre_commands(sb, workdir, pre_commands)
+    initialized = await initialize_swe_workspace(
+        sb,
+        workdir=workdir,
+        swepro=swepro,
+        pre_commands=pre_commands,
+        swe_smith_bug_patch=swe_smith_bug_patch,
+    )
+    if not initialized:
+        return 125
     await sb.write_file(
         f"{workdir}/PROBLEM_STATEMENT.md",
         problem_statement or "",
@@ -461,6 +496,7 @@ async def evaluate(
     swepro: dict | None = None,
     eval_cmd: str | None = None,
     pre_commands: list[str] | str | None = None,
+    swe_smith_bug_patch: str | None = None,
     timeout_sec: int = 600,
 ) -> tuple[float, bool, bool]:
     """Returns (reward, solved, applied_cleanly).
@@ -472,12 +508,16 @@ async def evaluate(
         return 0.0, False, True
 
     async with make_sandbox(image) as ev:
-        await ensure_agent_user(ev, workdir)
-        if swepro:
-            await _setup_swepro_assets(ev, swepro)
-            await apply_before_repo_set_cmd(ev, workdir, swepro)
-        if pre_commands:
-            await apply_pre_commands(ev, workdir, pre_commands)
+        initialized = await initialize_swe_workspace(
+            ev,
+            workdir=workdir,
+            swepro=swepro,
+            pre_commands=pre_commands,
+            swe_smith_bug_patch=swe_smith_bug_patch,
+            setup_swepro_assets=True,
+        )
+        if not initialized:
+            return 0.0, False, False
 
         applied = await _apply_diff(ev, workdir, diff_text)
         if not applied:

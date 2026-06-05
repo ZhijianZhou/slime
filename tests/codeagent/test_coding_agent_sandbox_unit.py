@@ -5,6 +5,9 @@ from examples.coding_agent_rl.sandbox import (
     _eval_cmd_script_body,
     _spawn_claude_code,
     _testbed_conda_activation_script,
+    evaluate,
+    initialize_swe_workspace,
+    run_claude_code,
 )
 
 
@@ -30,9 +33,11 @@ class FakeSandbox:
     def __init__(self):
         self.exec_calls = []
         self.files = {}
+        self.write_calls = []
 
     async def write_file(self, path, body, user=None):
         self.files[path] = (body, user)
+        self.write_calls.append({"path": path, "body": body, "user": user})
 
     async def exec(self, cmd, user=None, env=None, timeout=None, check=None):
         self.exec_calls.append(
@@ -47,6 +52,12 @@ class FakeSandbox:
         if "test -f" in cmd:
             return 0, "0", ""
         return 0, "", ""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return None
 
 
 @pytest.mark.anyio
@@ -83,3 +94,94 @@ async def test_spawn_claude_code_exports_sandbox_stability_env(monkeypatch):
     assert env["MAX_THINKING_TOKENS"] == "4096"
     assert "CLAUDE_CODE_SKIP_PROMPT_HISTORY" in runuser_call["cmd"]
     assert "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS" in runuser_call["cmd"]
+
+
+@pytest.mark.anyio
+async def test_initialize_swe_workspace_applies_swesmith_bug_after_baseline(monkeypatch):
+    sb = FakeSandbox()
+    events = []
+
+    async def fake_ensure_agent_user(_sb, workdir):
+        events.append(("ensure", workdir))
+
+    async def fake_before(_sb, workdir, swepro):
+        events.append(("before", workdir, swepro["before_repo_set_cmd"]))
+
+    async def fake_pre(_sb, workdir, pre):
+        events.append(("pre", workdir, pre))
+
+    async def fake_apply(_sb, workdir, diff_text):
+        events.append(("patch", workdir, diff_text))
+        return True
+
+    monkeypatch.setattr(sandbox_mod, "ensure_agent_user", fake_ensure_agent_user)
+    monkeypatch.setattr(sandbox_mod, "apply_before_repo_set_cmd", fake_before)
+    monkeypatch.setattr(sandbox_mod, "apply_pre_commands", fake_pre)
+    monkeypatch.setattr(sandbox_mod, "_apply_diff", fake_apply)
+
+    initialized = await initialize_swe_workspace(
+        sb,
+        workdir="/testbed",
+        swepro={"before_repo_set_cmd": "echo before"},
+        pre_commands="git reset --hard",
+        swe_smith_bug_patch="diff --git a/f.py b/f.py\n+bug\n",
+    )
+
+    assert initialized is True
+    assert events == [
+        ("ensure", "/testbed"),
+        ("before", "/testbed", "echo before"),
+        ("pre", "/testbed", "git reset --hard"),
+        ("patch", "/testbed", "diff --git a/f.py b/f.py\n+bug\n"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_evaluate_applies_swesmith_bug_patch_before_model_diff(monkeypatch):
+    sb = FakeSandbox()
+
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    reward, solved, applied = await evaluate(
+        image="image",
+        workdir="/testbed",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="true",
+        swe_smith_bug_patch="diff --git a/f.py b/f.py\n+bug\n",
+    )
+
+    assert reward == 1.0
+    assert solved is True
+    assert applied is True
+    patch_writes = [c["body"] for c in sb.write_calls if c["path"] == sandbox_mod._PATCH and c["user"] == "agent"]
+    assert patch_writes == [
+        "diff --git a/f.py b/f.py\n+bug\n",
+        "diff --git a/f.py b/f.py\n+fix\n",
+    ]
+    apply_commands = [c["cmd"] for c in sb.exec_calls if "git apply" in c["cmd"] or "patch -p1" in c["cmd"]]
+    assert len(apply_commands) >= 2
+
+
+@pytest.mark.anyio
+async def test_run_claude_code_initializes_swesmith_bug_before_prompt(monkeypatch):
+    sb = FakeSandbox()
+
+    async def fake_spawn(*_args, **_kwargs):
+        return 0
+
+    monkeypatch.setattr(sandbox_mod, "_spawn_claude_code", fake_spawn)
+
+    rc = await run_claude_code(
+        sb,
+        workdir="/testbed",
+        session_id="session-1",
+        adapter_url="http://adapter",
+        time_budget_sec=60,
+        problem_statement="fix bug",
+        swe_smith_bug_patch="diff --git a/f.py b/f.py\n+bug\n",
+    )
+
+    assert rc == 0
+    patch_idx = next(i for i, c in enumerate(sb.write_calls) if c["path"] == sandbox_mod._PATCH)
+    problem_idx = next(i for i, c in enumerate(sb.write_calls) if c["path"] == "/testbed/PROBLEM_STATEMENT.md")
+    assert patch_idx < problem_idx

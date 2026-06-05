@@ -288,6 +288,73 @@ For coding-agent trajectories that fan out into multiple trainable segments,
 metrics are grouped by `session_id`/`rollout_id` first, so one Claude Code trial
 is counted once.
 
+### Gold Patch Eval Sandbox Verification
+
+Use `examples/claudecode-ags/verify_gold_patches_pooled.py` to verify that
+gold patches pass through the same fresh eval sandbox path used by rollout
+reward. This does not run Claude Code or the SGLang router; it replaces the
+model-produced diff with the gold patch, then uses the rollout eval metadata
+(`image`, `workdir`, `eval_cmd`/`swepro`, and `pre_commands`) and
+`examples.coding_agent_rl.sandbox` eval primitives.
+
+SWE-Smith rows need one extra initialization step when the AGS image starts
+from the clean repo state: apply the stored `gold_patch` first to create the
+buggy workspace, then apply `reverse_patch(gold_patch)` as the candidate fix.
+The rollout path supports this through metadata key `swe_smith_bug_patch`; both
+the work sandbox and the fresh eval sandbox apply it through
+`initialize_swe_workspace()` before Claude Code or reward evaluation sees the
+repository. In verifier timing output, this bug initialization is part of
+`setup_elapsed_sec`; `apply_elapsed_sec` is the candidate fix patch only.
+
+Run inside the AGS Docker environment:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime &&
+python3 examples/claudecode-ags/verify_gold_patches_pooled.py \
+  --data /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime_ours/examples/cc/cc_swe493.eval_le300_max.official.jsonl \
+  --instance-id astropy__astropy-7166 \
+  --num-repeats 1 \
+  --concurrency 1 \
+  --eval-timeout 600 \
+  --output-dir /tmp/slime_gold_patch_eval_astropy_7166 \
+  --require-all-solved
+'
+```
+
+You can also verify the AGS parquet files directly:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime &&
+python3 examples/claudecode-ags/verify_gold_patches_pooled.py \
+  --data-parquet /mnt/fsx-c/youtu-agent/zhijianzhou/datasets/swe/swe_agent_ags_swesmith.train.keep.parquet \
+  --limit 1 \
+  --num-repeats 1 \
+  --concurrency 1 \
+  --eval-timeout 600 \
+  --output-dir /tmp/slime_gold_patch_eval_swesmith_one
+'
+```
+
+For pooled timing, increase `--limit`, `--num-repeats`, and `--concurrency`.
+The script flattens `num_repeats * rows` into one shared semaphore, matching
+steady-state reward eval pressure better than serial repeat runs.
+
+| File | Contents |
+| --- | --- |
+| `metadata.json` | Selected dataset, repeat count, concurrency, backend, timeout. |
+| `instances.jsonl` | Eval jobs with `instance_id`, image, workdir, expected F2P/P2P counts, and gold patch size. |
+| `results.jsonl` | One result per gold-patch eval job, excluding the raw patch body. |
+| `results_run_{i}.jsonl` | Per-repeat split for timing comparison. |
+| `summary.json` | Resolved/apply-failed/error/timeout counts and failure list. |
+| `timing_summary.json` | Batch elapsed time, throughput, wall-time percentiles, and phase totals. |
+| `slowest_instances.jsonl` | Slowest eval jobs with provision/setup/apply/eval wall-time breakdown. |
+
+This is the check to run when gold patches unexpectedly fail during training:
+if this script fails, the problem is in the rollout reward eval sandbox path
+or dataset eval metadata, not in Claude Code generation.
+
 Observed smoke results on 2026-06-05:
 
 - AGS reachability sandbox `gv5c4ytyhx4poxicbxdqhr6frzv6wmo6qap3xbbp`: ALB `/health` returned `{"ok": true, "path": "/health"}`.

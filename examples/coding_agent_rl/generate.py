@@ -273,6 +273,7 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                     problem_statement=md["problem_statement"],
                     swepro=md["swepro"],
                     pre_commands=md["pre_commands"],
+                    swe_smith_bug_patch=md["swe_smith_bug_patch"],
                 )
                 diff_text = await sandbox.git_diff(sb, md["workdir"])
 
@@ -283,6 +284,7 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 swepro=md["swepro"],
                 eval_cmd=md["eval_cmd"],
                 pre_commands=md["pre_commands"],
+                swe_smith_bug_patch=md["swe_smith_bug_patch"],
                 timeout_sec=SWE_EVAL_TIMEOUT_SEC,
             )
             reward_result = RewardResult(
@@ -366,6 +368,7 @@ def _metadata(sample: Sample) -> dict[str, Any]:
         "swepro": m.get("swepro"),
         "eval_cmd": m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script")),
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
+        "swe_smith_bug_patch": m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch"),
     }
 
 
