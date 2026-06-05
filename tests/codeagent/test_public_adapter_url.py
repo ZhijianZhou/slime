@@ -1,5 +1,6 @@
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+# This test only exercises generate._public_adapter_url. Avoid importing the
+# heavy tokenizer stack in minimal Docker smoke environments.
+processing_utils = types.ModuleType("slime.utils.processing_utils")
+processing_utils.load_tokenizer = lambda *args, **kwargs: None
+sys.modules.setdefault("slime.utils.processing_utils", processing_utils)
 
 from examples.coding_agent_rl import generate
 

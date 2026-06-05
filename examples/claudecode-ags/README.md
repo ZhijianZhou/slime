@@ -111,25 +111,50 @@ AGS credentials can come from either exported `AGS_SECRET_ID` /
 
 ## Verification commands
 
-Run the local/unit checks:
+Run the local/unit checks inside the training Docker container:
 
 ```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge &&
 PYTHONPATH=slime \
 /mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/envs/youtu/bin/python \
   -m pytest slime/tests/codeagent/test_ags_sandbox_unit.py \
             slime/tests/codeagent/test_public_adapter_url.py \
             slime/tests/test_agent_adapters.py::test_anthropic_adapter_accepts_alb_health_path \
   -q
+'
 ```
 
-Run live AGS smoke only when credentials and quota are available:
+Run live AGS smoke only when credentials and quota are available. These should
+also run inside the Docker container:
 
 ```bash
-CODEAGENT_AGS_LIVE=1 \
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge &&
+CODEAGENT_AGS_LIVE=1 CODEAGENT_AGS_NUM_SAMPLES=1 \
 PYTHONPATH=slime \
 /mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/envs/youtu/bin/python \
-  -m pytest slime/tests/codeagent/test_ags_claude_code_live.py -q -s
+  -m pytest slime/tests/codeagent/test_ags_claude_code_live.py::test_live_ags_claude_code_cos_install_speed -q -s
+'
 ```
+
+Check AGS-to-ALB adapter reachability:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge &&
+CODEAGENT_AGS_LIVE=1 CODEAGENT_AGS_NUM_SAMPLES=1 \
+CODEAGENT_AGS_ADAPTER_URL=http://k8s-raysyste-slimerec-19cd5c1e6b-1611303801.eu-north-1.elb.amazonaws.com \
+PYTHONPATH=slime \
+/mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/envs/youtu/bin/python \
+  -m pytest slime/tests/codeagent/test_ags_claude_code_live.py::test_live_ags_can_reach_adapter_health -q -s
+'
+```
+
+Observed smoke results on 2026-06-05:
+
+- AGS reachability sandbox `gv5c4ytyhx4poxicbxdqhr6frzv6wmo6qap3xbbp`: ALB `/health` returned `{"ok": true, "path": "/health"}`.
+- AGS COS install sandbox `wjbofe2jaow7pat2enrlzg5bvffm2ymwjzlittl3`: boot 5.77s, install 4.54s, `claude --version` reported `2.1.104 (Claude Code)`.
 
 ## Phase assessment
 
@@ -140,4 +165,3 @@ This phase is complete when:
 - ALB public `/health` reaches the Docker container,
 - `SLIME_ADAPTER_PUBLIC_URL` is used for sandbox callback,
 - unit tests for AGS config and public adapter URL pass.
-

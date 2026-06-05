@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import time
 from pathlib import Path
 
@@ -51,6 +52,15 @@ def _live_enabled() -> bool:
     return os.environ.get("CODEAGENT_AGS_LIVE", "").lower() in {"1", "true", "yes", "on"}
 
 
+def _adapter_public_url() -> str:
+    return (
+        os.environ.get("CODEAGENT_AGS_ADAPTER_URL")
+        or os.environ.get("SLIME_ADAPTER_PUBLIC_URL")
+        or os.environ.get("ANTHROPIC_BASE_URL")
+        or ""
+    ).strip().rstrip("/")
+
+
 @pytest.mark.skipif(not _live_enabled(), reason="set CODEAGENT_AGS_LIVE=1 to start a real AGS sandbox")
 def test_live_ags_claude_code_cos_install_speed():
     async def _run():
@@ -74,5 +84,36 @@ def test_live_ags_claude_code_cos_install_speed():
                 assert elapsed < float(os.environ.get("CODEAGENT_AGS_INSTALL_MAX_SEC", "30")), (
                     f"{instance_id}: install took {elapsed:.2f}s"
                 )
+
+    asyncio.run(_run())
+
+
+@pytest.mark.skipif(not _live_enabled(), reason="set CODEAGENT_AGS_LIVE=1 to start a real AGS sandbox")
+def test_live_ags_can_reach_adapter_health():
+    async def _run():
+        _load_default_env()
+        url = _adapter_public_url()
+        if not url:
+            pytest.skip("set CODEAGENT_AGS_ADAPTER_URL or SLIME_ADAPTER_PUBLIC_URL to test AGS -> adapter reachability")
+        image = _default_images()[0][1]
+        health_url = shlex.quote(f"{url}/health")
+        print(f"[codeagent-live] boot reachability image={image} url={url}/health", flush=True)
+        async with AGSSandbox(image) as sb:
+            cmd = (
+                "set -e; "
+                f"if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 20 {health_url}; "
+                "else python3 -c "
+                + shlex.quote(
+                    "import sys, urllib.request; "
+                    f"resp=urllib.request.urlopen({f'{url}/health'!r}, timeout=20); "
+                    "body=resp.read().decode(); print(body); "
+                    "sys.exit(0 if resp.status == 200 and 'ok' in body else 1)"
+                )
+                + "; fi"
+            )
+            ec, out, err = await sb.exec(cmd, timeout=60)
+            print(f"[codeagent-live] adapter reachability sandbox={sb.sandbox_id} exit={ec} out={out!r}", flush=True)
+            assert ec == 0, err
+            assert '"ok"' in out or "ok" in out
 
     asyncio.run(_run())
