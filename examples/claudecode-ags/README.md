@@ -109,6 +109,26 @@ SWE_CC_MODEL=slime-actor
 AGS credentials can come from either exported `AGS_SECRET_ID` /
 `AGS_SECRET_KEY` or an env file referenced by `SLIME_AGENT_AGS_ENV_FILE`.
 
+## Claude Code environment defaults
+
+`examples/coding_agent_rl/sandbox.py` injects Claude Code environment variables
+inside the AGS/SWE-ReX shell before running `claude -p`. Use the `SWE_`-prefixed
+names below to override them from the launcher:
+
+| Env | Default | Meaning |
+| --- | ---: | --- |
+| `SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY` | `1` | Disable local prompt history reads/writes so each trial is clean. |
+| `SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE` | `1` | Stop terminal-title escape sequences from entering logs/trajectories. |
+| `SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` | `1` | Avoid Claude Code adaptive-thinking heuristics for non-Claude SGLang model slugs. |
+| `SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS` | `32768` | Claude Code per-request output cap. |
+| `SWE_BASH_DEFAULT_TIMEOUT_MS` | `300000` | Default Bash tool timeout. |
+| `SWE_BASH_MAX_TIMEOUT_MS` | `900000` | Maximum Bash tool timeout. |
+| `SWE_BASH_MAX_OUTPUT_LENGTH` | `131072` | Maximum Bash tool output retained by Claude Code. |
+| `SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS` | `0` | Passed as `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS`; set to `1` only for runs that intentionally disable built-in agents. |
+| `SWE_CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` | unset | Optional file-read token cap. |
+| `SWE_CLAUDE_CODE_MAX_RETRIES` | unset | Optional Claude Code API retry override. |
+| `SWE_MAX_THINKING_TOKENS` | unset | Optional fixed thinking-token budget. |
+
 ## Concurrency limits
 
 AGS has two independent limits:

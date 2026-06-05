@@ -120,6 +120,13 @@ All set in the launcher; tune per cluster.
 | `SWE_BOOT_CONCURRENCY` | `6` | Cap on simultaneous sandbox boots (eases h2/SSL long-tail). |
 | `SWE_CLAUDE_EXTRA_ARGS` | (see launcher) | Extra flags appended to the `claude` CLI invocation — registers the read-only `investigator` sub-agent, disables `WebFetch`/`WebSearch`, disables slash commands. |
 | `SWE_CC_PROMPT` | unset | Optional override for the user-turn prompt. Setting this to require sub-agent dispatch is the most reliable way to maximize fan-out. |
+| `SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY` | `1` | Keep each sandbox trial from reading/writing local Claude prompt history. |
+| `SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE` | `1` | Prevent terminal-title escape sequences from polluting sandbox logs/trajectories. |
+| `SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` | `1` | Disable Claude Code's adaptive-thinking path; it is model-name gated and can misbehave with non-Claude SGLang model slugs. |
+| `SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS` | `32768` | Claude Code per-request output cap. Keep aligned with rollout/token budget choices. |
+| `SWE_BASH_DEFAULT_TIMEOUT_MS` / `SWE_BASH_MAX_TIMEOUT_MS` / `SWE_BASH_MAX_OUTPUT_LENGTH` | `300000` / `900000` / `131072` | Bash tool limits inside Claude Code; SWE-bench tests can exceed Claude Code's tighter defaults. |
+| `SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS` | `0` | Passed as `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS`. Default keeps built-in/custom agent behavior available; set to `1` for runs that intentionally disable Claude's built-in agents. |
+| `SWE_CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` / `SWE_CLAUDE_CODE_MAX_RETRIES` / `SWE_MAX_THINKING_TOKENS` | unset | Optional Claude Code overrides passed through when set. |
 | `SWE_TRAIN_TEMPERATURE` / `SWE_TRAIN_TOP_P` / `SWE_TRAIN_TOP_K` | `1.0` / `1.0` / `-1` | Authoritative train sampling profile applied by the adapter after Claude Code request-body params. |
 | `SWE_EVAL_TEMPERATURE` / `SWE_EVAL_TOP_P` / `SWE_EVAL_TOP_K` | `0.6` / `0.95` / `20` | Authoritative validation/eval sampling profile applied by the adapter after Claude Code request-body params. |
 

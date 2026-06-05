@@ -53,6 +53,26 @@ SWE_AGS_NODE_DIR = os.environ.get("SWE_AGS_NODE_DIR", "/opt/node-cos")
 SWE_AGS_CC_DIR = os.environ.get("SWE_AGS_CC_DIR", "/opt/cc-cos")
 SWE_AGS_TCP_SLOW_START_AFTER_IDLE = os.environ.get("SWE_AGS_TCP_SLOW_START_AFTER_IDLE", "0").strip()
 SWE_CC_MODEL = os.environ.get("SWE_CC_MODEL", "slime-actor")
+CLAUDE_CODE_ENV_DEFAULTS = {
+    "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING": "1",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32768",
+    "BASH_DEFAULT_TIMEOUT_MS": "300000",
+    "BASH_MAX_TIMEOUT_MS": "900000",
+    "BASH_MAX_OUTPUT_LENGTH": "131072",
+    "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "0",
+}
+CLAUDE_CODE_ENV_PASSTHROUGH = (
+    "API_TIMEOUT_MS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_CODE_DISABLE_THINKING",
+    "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_MAX_RETRIES",
+    "MAX_THINKING_TOKENS",
+    "ANTHROPIC_CUSTOM_HEADERS",
+)
 CC_PROMPT = os.environ.get(
     "SWE_CC_PROMPT",
     "Read PROBLEM_STATEMENT.md in the current directory and resolve the issue. "
@@ -384,13 +404,9 @@ async def _spawn_claude_code(
         "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
         "IS_SANDBOX": "1",
     }
-    for key in (
-        "API_TIMEOUT_MS",
-        "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
-        "CLAUDE_CODE_DISABLE_THINKING",
-    ):
+    for key, default in CLAUDE_CODE_ENV_DEFAULTS.items():
+        env[key] = os.environ.get(f"SWE_{key}") or os.environ.get(key) or default
+    for key in CLAUDE_CODE_ENV_PASSTHROUGH:
         val = os.environ.get(f"SWE_{key}") or os.environ.get(key)
         if val:
             env[key] = val
