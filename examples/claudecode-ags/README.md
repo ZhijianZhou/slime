@@ -247,6 +247,47 @@ PYTHONPATH=slime \
 '
 ```
 
+Run the training-path smoke for one stage-0 SWE-bench Verified row. This starts
+slime in rollout-only mode, so SGLang router and engine are launched by the
+slime framework while Megatron training is skipped:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc '
+cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge &&
+export SLIME_ADAPTER_PUBLIC_URL=http://k8s-raysyste-slimerec-19cd5c1e6b-1611303801.eu-north-1.elb.amazonaws.com &&
+export N_SAMPLES_PER_PROMPT=1 &&
+bash slime/tests/codeagent/host_reachability/11_verified_rollout_router_cache_smoke.sh
+'
+```
+
+This script reads the stage-0 official dataset
+`slime_ours/examples/cc/cc_swe493.eval_le300_max.official.jsonl`, selects
+`astropy__astropy-7166` by default, then runs
+`train.py --debug-rollout-only` with
+`examples.coding_agent_rl.generate.generate`. The expected path is:
+
+```text
+RolloutDataSource -> generate_rollout -> coding_agent_rl.generate
+  -> AGS Claude Code -> AnthropicAdapter -> slime SGLang router -> SGLang engine
+```
+
+SGLang prefix/radix cache must stay enabled for this smoke and for training.
+The script intentionally passes no cache-disabling SGLang flags. Override
+`INSTANCE_ID`, `MODEL_PATH`, `ROLLOUT_NUM_GPUS`, or `SLIME_ROUTER_PORT` only when
+the cluster layout requires it.
+
+Set `N_SAMPLES_PER_PROMPT` to the sampling count `n` for pass@n runs, for
+example `N_SAMPLES_PER_PROMPT=8`. After the rollout finishes the script writes:
+
+| File | Contents |
+| --- | --- |
+| `${RUN_ROOT}/pass_metrics.json` | Overall `pass@1`, `pass@n`, total solved count, and trial-level accuracy. |
+| `${RUN_ROOT}/per_problem_metrics.jsonl` | One row per `instance_id` with `num_trials`, `num_solved`, `accuracy`, `pass@1`, and `pass@n`. |
+
+For coding-agent trajectories that fan out into multiple trainable segments,
+metrics are grouped by `session_id`/`rollout_id` first, so one Claude Code trial
+is counted once.
+
 Observed smoke results on 2026-06-05:
 
 - AGS reachability sandbox `gv5c4ytyhx4poxicbxdqhr6frzv6wmo6qap3xbbp`: ALB `/health` returned `{"ok": true, "path": "/health"}`.
