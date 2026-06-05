@@ -106,3 +106,20 @@ def test_ags_write_file_materializes_base64():
     sent = dep.runtime.commands[-1]["command"]
     assert "base64 -d > /tmp/hello.txt" in sent
     assert "chown agent:agent /tmp/hello.txt" in sent
+
+
+def test_ags_write_file_chunks_large_payload(monkeypatch):
+    monkeypatch.setattr(AGSSandbox, "write_file_b64_chunk_chars", 16)
+    sb = AGSSandbox("image")
+    dep = _FakeDeployment()
+    sb._deployment = dep
+    sb._rex_command_cls = _FakeCommand
+
+    asyncio.run(sb.write_file("/tmp/large.txt", "x" * 64, user="agent"))
+
+    commands = [c["command"] for c in dep.runtime.commands]
+    assert len(commands) > 2
+    assert "base64 -d > /tmp/large.txt" in commands[0]
+    assert "base64 -d >> /tmp/large.txt" in commands[1]
+    assert "chown agent:agent /tmp/large.txt" in commands[-1]
+    assert max(len(cmd) for cmd in commands) < 220

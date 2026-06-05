@@ -357,6 +357,7 @@ class AGSSandbox:
     default_memory = "4Gi"
     default_port = 8000
     rpc_backoff_base_sec = 1.0
+    write_file_b64_chunk_chars = int(os.environ.get("SLIME_AGENT_AGS_WRITE_B64_CHUNK_CHARS", "60000"))
 
     def __init__(
         self,
@@ -576,13 +577,33 @@ class AGSSandbox:
             data = bytes(content)
         b64 = base64.b64encode(data).decode("ascii")
         quoted_path = shlex.quote(sandbox_path)
-        cmd = (
-            f"mkdir -p $(dirname {quoted_path}) && "
-            f"printf %s {shlex.quote(b64)} | base64 -d > {quoted_path}"
-        )
+        chunk_chars = max(4, int(self.write_file_b64_chunk_chars))
+        chunk_chars -= chunk_chars % 4
+        if len(b64) <= chunk_chars:
+            cmd = (
+                f"mkdir -p $(dirname {quoted_path}) && "
+                f"printf %s {shlex.quote(b64)} | base64 -d > {quoted_path}"
+            )
+            if user != "root":
+                cmd += f" && chown {shlex.quote(user)}:{shlex.quote(user)} {quoted_path}"
+            await self.exec(cmd, user="root", timeout=120, check=True)
+            return
+
+        for offset in range(0, len(b64), chunk_chars):
+            chunk = b64[offset : offset + chunk_chars]
+            redirect = ">" if offset == 0 else ">>"
+            cmd = (
+                f"mkdir -p $(dirname {quoted_path}) && "
+                f"printf %s {shlex.quote(chunk)} | base64 -d {redirect} {quoted_path}"
+            )
+            await self.exec(cmd, user="root", timeout=120, check=True)
         if user != "root":
-            cmd += f" && chown {shlex.quote(user)}:{shlex.quote(user)} {quoted_path}"
-        await self.exec(cmd, user="root", timeout=120, check=True)
+            await self.exec(
+                f"chown {shlex.quote(user)}:{shlex.quote(user)} {quoted_path}",
+                user="root",
+                timeout=120,
+                check=True,
+            )
 
     async def read_file(self, sandbox_path: str, *, user: str = "root") -> str:
         try:
