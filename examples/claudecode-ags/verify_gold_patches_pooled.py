@@ -28,12 +28,13 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable
 
 SLIME_DIR = Path(__file__).resolve().parents[2]
 if str(SLIME_DIR) not in sys.path:
     sys.path.insert(0, str(SLIME_DIR))
+
+from examples.coding_agent_rl.swebench_eval import grade_swebench_eval
 
 ROOT = Path("/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge")
 DEFAULT_ENV = ROOT / "slime/examples/coding_agent_rl/.env"
@@ -427,122 +428,6 @@ def _eval_cmd_from_swebench_metadata(swebench: dict[str, Any], fallback: str) ->
         version=str(swebench.get("version") or ""),
         base_commit=str(swebench.get("base_commit") or ""),
     )
-
-
-_TEST_ID_TIMING_SUFFIX_RE = re.compile(r"\s*\[\s*\d+(?:\.\d+)?\s*(?:ms|s)\s*\]\s*$", re.IGNORECASE)
-_PASS_STATUSES = {"PASSED", "XFAIL"}
-_FAIL_STATUSES = {"FAILED", "ERROR"}
-
-
-def _normalize_reward_test_id(name: str) -> str:
-    if not isinstance(name, str):
-        return name
-    return _TEST_ID_TIMING_SUFFIX_RE.sub("", name).strip()
-
-
-def _status_for_test_id(test_id: str, status_map: dict[str, str]) -> str | None:
-    if test_id in status_map:
-        return status_map[test_id]
-    normalized = _normalize_reward_test_id(test_id)
-    return status_map.get(normalized)
-
-
-def _reward_bucket_report(status_map: dict[str, str], test_ids: list[str]) -> dict[str, Any]:
-    success: list[str] = []
-    failure: list[str] = []
-    for test_id in test_ids:
-        status = _status_for_test_id(test_id, status_map)
-        if status in _PASS_STATUSES:
-            success.append(test_id)
-        else:
-            # Match the old reward harness: absent parser keys count as
-            # failures for F2P/P2P lookup.
-            failure.append(test_id)
-    total = len(test_ids)
-    return {
-        "success": success,
-        "failure": failure,
-        "success_count": len(success),
-        "failure_count": len(failure),
-        "total": total,
-        "pass_ratio": len(success) / total if total else 1.0,
-    }
-
-
-def _reward_compatible_tests_report(
-    status_map: dict[str, str],
-    fail_to_pass: list[str],
-    pass_to_pass: list[str],
-) -> dict[str, Any]:
-    return {
-        "FAIL_TO_PASS": _reward_bucket_report(status_map, fail_to_pass),
-        "PASS_TO_PASS": _reward_bucket_report(status_map, pass_to_pass),
-    }
-
-
-def _f2p_pass_threshold() -> float:
-    try:
-        return float(os.environ.get("VERL_REWARD_F2P_THRESHOLD", "1.0"))
-    except (TypeError, ValueError):
-        return 1.0
-
-
-def _p2p_pass_threshold() -> float:
-    try:
-        return float(os.environ.get("VERL_REWARD_P2P_THRESHOLD", "0.99"))
-    except (TypeError, ValueError):
-        return 0.99
-
-
-def grade_swebench_eval(
-    *,
-    repo: str,
-    instance_id: str,
-    fail_to_pass: list[str],
-    pass_to_pass: list[str],
-    stdout: str,
-    stderr: str,
-) -> dict[str, Any] | None:
-    if not repo or (not fail_to_pass and not pass_to_pass):
-        return None
-    try:
-        from swebench.harness.constants import FAIL_TO_PASS, PASS_TO_PASS, ResolvedStatus
-        from swebench.harness.grading import get_eval_tests_report, get_resolution_status
-        from swebench.harness.log_parsers import MAP_REPO_TO_PARSER
-    except Exception:
-        return None
-
-    parser = MAP_REPO_TO_PARSER.get(repo)
-    if parser is None:
-        return None
-
-    test_spec = SimpleNamespace(
-        instance_id=instance_id,
-        repo=repo,
-        FAIL_TO_PASS=fail_to_pass,
-        PASS_TO_PASS=pass_to_pass,
-    )
-    status_map = parser("\n".join([stdout or "", stderr or ""]), test_spec)
-    gold_results = {
-        FAIL_TO_PASS: fail_to_pass,
-        PASS_TO_PASS: pass_to_pass,
-    }
-    report = get_eval_tests_report(status_map, gold_results)
-    official_resolved = get_resolution_status(report) == ResolvedStatus.FULL.value
-    reward_report = _reward_compatible_tests_report(status_map, fail_to_pass, pass_to_pass)
-    resolved = bool(
-        reward_report["FAIL_TO_PASS"]["pass_ratio"] >= _f2p_pass_threshold()
-        and reward_report["PASS_TO_PASS"]["pass_ratio"] >= _p2p_pass_threshold()
-    )
-    return {
-        "resolved": bool(resolved),
-        "reward": 1.0 if resolved else 0.0,
-        "official_resolved": bool(official_resolved),
-        "status_map": status_map,
-        "tests_status": report,
-        "reward_tests_status": reward_report,
-        "parser": getattr(parser, "__name__", str(parser)),
-    }
 
 
 def _write_json(path: Path, payload: Any) -> None:

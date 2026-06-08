@@ -3,6 +3,7 @@ import pytest
 from examples.coding_agent_rl import sandbox as sandbox_mod
 from examples.coding_agent_rl.sandbox import (
     _eval_cmd_script_body,
+    _package_mirror_lines,
     _spawn_claude_code,
     _testbed_conda_activation_script,
     evaluate,
@@ -18,6 +19,50 @@ def test_eval_cmd_activates_testbed_conda_before_pytest():
     assert "conda activate testbed" in body
     assert body.index("conda activate testbed") < body.index("python -m pytest")
     assert 'if [ "$_SLIME_TESTBED_ACTIVE" != "1" ]' in body
+
+
+def test_eval_cmd_configures_python_mirror_after_conda_before_tests(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    body = _eval_cmd_script_body("/testbed", "python -m pytest -q tests/test_api.py")
+
+    assert "# [swe-mirror] python: configure pip mirror" in body
+    assert "PIP_INDEX_URL=https://mirrors.tencent.com/pypi/simple" in body
+    assert body.index("conda activate testbed") < body.index("# [swe-mirror] python")
+    assert body.index("# [swe-mirror] python") < body.index("python -m pytest")
+
+
+def test_package_mirror_lines_route_language_specific_registries(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    ts = _package_mirror_lines("ts")
+    go = _package_mirror_lines("go")
+    rust = _package_mirror_lines("rust")
+
+    assert "NPM_CONFIG_REGISTRY=https://mirrors.tencent.com/npm/" in ts
+    assert "GOPROXY=https://mirrors.tencent.com/go/,direct" in go
+    assert '$_SLIME_MIRROR_HOME/.cargo/config.toml' in rust
+
+
+def test_package_mirror_lines_use_agent_writable_home(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    combined = "\n".join(
+        [
+            _package_mirror_lines("python"),
+            _package_mirror_lines("ts"),
+            _package_mirror_lines("rust"),
+        ]
+    )
+
+    assert "/root" not in combined
+    assert "${HOME:-/home/agent}" in combined
+
+
+def test_package_mirror_lines_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("SWE_CONFIGURE_PACKAGE_MIRROR", "0")
+
+    assert _package_mirror_lines("python") == ""
 
 
 def test_testbed_conda_activation_does_not_shadow_active_env():
@@ -160,6 +205,58 @@ async def test_evaluate_applies_swesmith_bug_patch_before_model_diff(monkeypatch
     ]
     apply_commands = [c["cmd"] for c in sb.exec_calls if "git apply" in c["cmd"] or "patch -p1" in c["cmd"]]
     assert len(apply_commands) >= 2
+
+
+@pytest.mark.anyio
+async def test_evaluate_uses_swebench_parser_for_target_tests_when_metadata_present(monkeypatch):
+    class ParserSandbox(FakeSandbox):
+        async def exec(self, cmd, user=None, env=None, timeout=None, check=None):
+            self.exec_calls.append(
+                {
+                    "cmd": cmd,
+                    "user": user,
+                    "env": dict(env or {}),
+                    "timeout": timeout,
+                    "check": check,
+                }
+            )
+            if f"bash {sandbox_mod._EVAL}" in cmd:
+                return (
+                    1,
+                    "\n".join(
+                        [
+                            "test_point E",
+                            "test_point3D ok",
+                            "test_Point2D ok",
+                            "test_issue_9214 ok",
+                            "test_issue_11617 ok",
+                            "test_transform ok",
+                            "RecursionError: maximum recursion depth exceeded in comparison",
+                        ]
+                    ),
+                    "",
+                )
+            return 0, "", ""
+
+    sb = ParserSandbox()
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    reward, solved, applied = await evaluate(
+        image="image",
+        workdir="/testbed",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="bin/test -C --verbose sympy/geometry/tests/test_point.py",
+        swebench={
+            "repo": "sympy/sympy",
+            "instance_id": "sympy__sympy-11618",
+            "fail_to_pass": ["test_issue_11617"],
+            "pass_to_pass": ["test_point3D", "test_Point2D", "test_issue_9214", "test_transform"],
+        },
+    )
+
+    assert applied is True
+    assert solved is True
+    assert reward == 1.0
 
 
 @pytest.mark.anyio

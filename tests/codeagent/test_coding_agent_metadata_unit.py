@@ -143,3 +143,78 @@ def test_metadata_loads_swesmith_bug_patch_from_actual_source_json_strings(tmp_p
     md = cagent_generate._metadata(sample)
 
     assert md["swe_smith_bug_patch"] == bug_patch
+
+
+def test_metadata_preserves_language_from_top_level_metadata():
+    sample = Sample(
+        prompt=[{"role": "user", "content": "fix bug"}],
+        label="repo__case",
+        metadata={
+            "instance_id": "repo__case",
+            "image": "image",
+            "workdir": "/testbed",
+            "language": "go",
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert md["language"] == "go"
+
+
+def test_metadata_preserves_language_from_remote_env_info():
+    sample = Sample(
+        prompt=[{"role": "user", "content": "fix bug"}],
+        label="repo__case",
+        metadata={
+            "remote_env_info": {
+                "instance_id": "repo__case",
+                "image_url": "image",
+                "workdir": "/testbed",
+                "language": "ts",
+            },
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert md["language"] == "ts"
+
+
+def test_metadata_preserves_swebench_grading_fields():
+    sample = Sample(
+        prompt=[{"role": "user", "content": "fix bug"}],
+        label="sympy__sympy-11618",
+        metadata={
+            "instance_id": "sympy__sympy-11618",
+            "image": "image",
+            "workdir": "/testbed",
+            "swebench": {
+                "repo": "sympy/sympy",
+                "version": "1.5",
+                "fail_to_pass": ["test_issue_11617"],
+                "pass_to_pass": ["test_point3D", "test_Point2D"],
+            },
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert md["swebench"] == {
+        "repo": "sympy/sympy",
+        "instance_id": "sympy__sympy-11618",
+        "version": "1.5",
+        "fail_to_pass": ["test_issue_11617"],
+        "pass_to_pass": ["test_point3D", "test_Point2D"],
+    }
+
+
+def test_abort_result_zero_loss_sample_has_aligned_rollout_log_probs():
+    sample = Sample(prompt="fix bug", index=7, group_index=1)
+
+    [aborted] = cagent_generate._abort_result(sample, "wall_clock_timeout")
+
+    assert aborted.tokens == [0, 0]
+    assert aborted.response_length == 1
+    assert aborted.loss_mask == [0]
+    assert aborted.rollout_log_probs == [0.0]

@@ -21,6 +21,7 @@ Dataset row ``metadata`` schema::
     image:             str        # sandbox image
     workdir:           str        # repo path inside the sandbox
     problem_statement: str        # issue body (falls back to sample.prompt)
+    language:          str|None   # optional repo language for package mirror routing
     swepro:            dict|None  # SWE-bench Pro test harness (preferred)
     eval_cmd:          str|None   # last-resort: shell command (exit 0 = solved)
 
@@ -62,6 +63,7 @@ from slime.utils.processing_utils import load_tokenizer
 from slime.utils.types import Sample
 
 from . import sandbox
+from .swebench_eval import swebench_metadata_from_mapping
 from .aiohttp_threaded import run_app_in_thread
 
 logger = logging.getLogger(__name__)
@@ -287,6 +289,8 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 eval_cmd=md["eval_cmd"],
                 pre_commands=md["pre_commands"],
                 swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                swebench=md["swebench"],
+                language=md["language"],
                 timeout_sec=SWE_EVAL_TIMEOUT_SEC,
             )
             reward_result = RewardResult(
@@ -361,23 +365,29 @@ def _metadata(sample: Sample) -> dict[str, Any]:
     """Normalize the two dataset schemas (flat vs ``remote_env_info``)."""
     m = sample.metadata or {}
     rem = m.get("remote_env_info") or {}
+    extra = m.get("extra_info") if isinstance(m.get("extra_info"), dict) else {}
+    swebench = m.get("swebench") if isinstance(m.get("swebench"), dict) else {}
     label = sample.label if (isinstance(sample.label, str) and len(sample.label) < 256) else None
     instance_id = m.get("instance_id") or rem.get("instance_id") or label or "unknown"
     data_source = m.get("data_source") or (m.get("cc_source") or {}).get("data_source") or rem.get("data_source")
     swe_smith_bug_patch = m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch")
-    if not swe_smith_bug_patch and (
-        _is_swesmith_data_source(data_source) or _has_source_parquet_pointer(m)
-    ):
+    if not swe_smith_bug_patch and (_is_swesmith_data_source(data_source) or _has_source_parquet_pointer(m)):
         swe_smith_bug_patch = _load_swesmith_bug_patch_from_source(m, instance_id=instance_id)
     return {
         "instance_id": instance_id,
         "image": m.get("image") or rem.get("image_url"),
         "workdir": m.get("workdir") or rem.get("workdir"),
         "problem_statement": m.get("problem_statement") or _coerce_prompt(sample.prompt),
+        "language": m.get("language")
+        or rem.get("language")
+        or extra.get("language")
+        or swebench.get("language")
+        or "",
         "swepro": m.get("swepro"),
         "eval_cmd": m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script")),
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
         "swe_smith_bug_patch": swe_smith_bug_patch,
+        "swebench": swebench_metadata_from_mapping(swebench, instance_id=instance_id),
     }
 
 
@@ -477,6 +487,7 @@ def _abort(sample: Sample, reason: str) -> Sample:
     sample.response = ""
     sample.response_length = 1
     sample.loss_mask = [0]
+    sample.rollout_log_probs = [0.0]
     sample.reward = 0.0
     sample.status = Sample.Status.ABORTED
     sample.metadata = {**(sample.metadata or {}), "abort_reason": reason}

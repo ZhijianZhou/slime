@@ -20,8 +20,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from examples.coding_agent_rl.swebench_eval import grade_swebench_eval
 from slime.agent.sandbox import AGSSandbox, Sandbox, make_sandbox
-
 
 logger = logging.getLogger(__name__)
 
@@ -101,20 +101,129 @@ def _testbed_conda_activation_script() -> str:
         "        _SLIME_TESTBED_ACTIVE=1\n"
         "    fi\n"
         "fi\n"
-        "if [ \"$_SLIME_TESTBED_ACTIVE\" != \"1\" ] "
+        'if [ "$_SLIME_TESTBED_ACTIVE" != "1" ] '
         "&& [ -d /opt/miniconda3/bin ]; then\n"
         "    export PATH=/opt/miniconda3/bin:$PATH\n"
         "fi\n"
     )
 
 
-def _eval_cmd_script_body(workdir: str, cmd: str) -> str:
+def _env_value(primary: str, fallback: str, default: str) -> str:
+    return os.environ.get(primary) or os.environ.get(fallback) or default
+
+
+def _mirror_home_lines() -> str:
+    return (
+        '_SLIME_MIRROR_HOME="${HOME:-/home/agent}"\n'
+        'if ! [ -w "$_SLIME_MIRROR_HOME" ]; then\n'
+        "    _SLIME_MIRROR_HOME=/home/agent\n"
+        "fi\n"
+        'export HOME="$_SLIME_MIRROR_HOME"\n'
+    )
+
+
+def _package_mirror_lines(language: str = "") -> str:
+    enabled = (
+        _env_value(
+            "SWE_CONFIGURE_PACKAGE_MIRROR",
+            "REWARD_CONFIGURE_PIP_MIRROR",
+            "1",
+        )
+        .strip()
+        .lower()
+    )
+    if enabled in {"0", "false", "no", "off"}:
+        return ""
+
+    lang = (language or "").strip().lower()
+    if lang in {"", "python"}:
+        index_url = shlex.quote(
+            _env_value("SWE_PIP_INDEX_URL", "REWARD_PIP_INDEX_URL", "https://mirrors.tencent.com/pypi/simple")
+        )
+        trusted_host = shlex.quote(
+            _env_value("SWE_PIP_TRUSTED_HOST", "REWARD_PIP_TRUSTED_HOST", "mirrors.tencent.com")
+        )
+        timeout = shlex.quote(_env_value("SWE_PIP_TIMEOUT", "REWARD_PIP_TIMEOUT", "120"))
+        return (
+            "# [swe-mirror] python: configure pip mirror\n"
+            f"{_mirror_home_lines()}"
+            "if command -v python >/dev/null 2>&1; then\n"
+            '    mkdir -p "$_SLIME_MIRROR_HOME/.config/pip" || true\n'
+            f"    python -m pip config set global.index-url {index_url} || true\n"
+            f"    python -m pip config set global.trusted-host {trusted_host} || true\n"
+            f"    python -m pip config set global.timeout {timeout} || true\n"
+            f"    export PIP_INDEX_URL={index_url}\n"
+            f"    export PIP_TRUSTED_HOST={trusted_host}\n"
+            f"    export PIP_DEFAULT_TIMEOUT={timeout}\n"
+            "    python -m pip config list || true\n"
+            "else\n"
+            "    echo '[swe-mirror] python not on PATH; skipping pip mirror'\n"
+            "fi\n"
+        )
+
+    if lang in {"js", "ts", "javascript", "typescript", "node"}:
+        registry = shlex.quote(
+            _env_value("SWE_NPM_REGISTRY", "REWARD_NPM_REGISTRY", "https://mirrors.tencent.com/npm/")
+        )
+        return (
+            "# [swe-mirror] js/ts: configure npm/yarn/pnpm registry\n"
+            f"{_mirror_home_lines()}"
+            f"export NPM_CONFIG_REGISTRY={registry}\n"
+            f"printf 'registry=%s\\n' {registry} > \"$_SLIME_MIRROR_HOME/.npmrc\" || true\n"
+            "if command -v npm >/dev/null 2>&1; then\n"
+            f"    npm config set registry {registry} || true\n"
+            "fi\n"
+            "if command -v yarn >/dev/null 2>&1; then\n"
+            f"    yarn config set registry {registry} || true\n"
+            "fi\n"
+            "if command -v pnpm >/dev/null 2>&1; then\n"
+            f"    pnpm config set registry {registry} || true\n"
+            "fi\n"
+        )
+
+    if lang == "go":
+        proxy = shlex.quote(_env_value("SWE_GOPROXY", "REWARD_GOPROXY", "https://mirrors.tencent.com/go/,direct"))
+        sumdb = shlex.quote(_env_value("SWE_GOSUMDB", "REWARD_GOSUMDB", "off"))
+        return (
+            "# [swe-mirror] go: configure GOPROXY/GOSUMDB\n"
+            f"export GOPROXY={proxy}\n"
+            f"export GOSUMDB={sumdb}\n"
+            "if command -v go >/dev/null 2>&1; then\n"
+            "    go env -w GOPROXY=$GOPROXY GOSUMDB=$GOSUMDB || true\n"
+            "fi\n"
+        )
+
+    if lang == "rust":
+        registry = _env_value(
+            "SWE_CARGO_REGISTRY", "REWARD_CARGO_REGISTRY", "https://mirrors.tencent.com/crates.io-index"
+        )
+        if '"' in registry:
+            raise ValueError(f"SWE_CARGO_REGISTRY contains a double quote, refusing: {registry!r}")
+        return (
+            "# [swe-mirror] rust: configure cargo crates.io mirror\n"
+            f"{_mirror_home_lines()}"
+            'mkdir -p "$_SLIME_MIRROR_HOME/.cargo" || true\n'
+            'cat > "$_SLIME_MIRROR_HOME/.cargo/config.toml" <<\'__SLIME_CARGO_EOF__\' || true\n'
+            "[source.crates-io]\n"
+            'replace-with = "tencent"\n'
+            "\n"
+            "[source.tencent]\n"
+            f'registry = "{registry}"\n'
+            "__SLIME_CARGO_EOF__\n"
+        )
+
+    return f"# [swe-mirror] no package mirror config for language={lang!r} (skipped)\n"
+
+
+def _eval_cmd_script_body(workdir: str, cmd: str, language: str = "") -> str:
     return (
         "set -e\n"
         f"cd {shlex.quote(workdir)}\n"
         f"{_testbed_conda_activation_script()}"
+        f"{_package_mirror_lines(language)}"
         f"{cmd}\n"
     )
+
 
 _BOOT_SEM: asyncio.Semaphore | None = None
 _BOOT_SEM_LIMIT: int | None = None
@@ -497,6 +606,8 @@ async def evaluate(
     eval_cmd: str | None = None,
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
+    swebench: dict | None = None,
+    language: str = "",
     timeout_sec: int = 600,
 ) -> tuple[float, bool, bool]:
     """Returns (reward, solved, applied_cleanly).
@@ -526,7 +637,19 @@ async def evaluate(
         if swepro:
             r, s = await _run_swepro(ev, workdir, swepro, timeout_sec)
             return r, s, True
-        r, s = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec)
+        r, s, out, err = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec, language=language)
+        if swebench:
+            grade = grade_swebench_eval(
+                repo=str(swebench.get("repo") or ""),
+                instance_id=str(swebench.get("instance_id") or ""),
+                fail_to_pass=[str(x) for x in swebench.get("fail_to_pass") or []],
+                pass_to_pass=[str(x) for x in swebench.get("pass_to_pass") or []],
+                stdout=out,
+                stderr=err,
+            )
+            if grade is not None:
+                r = float(grade["reward"])
+                s = bool(grade["resolved"])
         return r, s, True
 
 
@@ -594,8 +717,15 @@ async def _run_swepro(ev: Sandbox, workdir: str, swepro: dict, timeout: int) -> 
     return (1.0 if solved else 0.0), solved
 
 
-async def _run_eval_cmd(ev: Sandbox, workdir: str, cmd: str, timeout: int) -> tuple[float, bool]:
-    await ev.write_file(_EVAL, _eval_cmd_script_body(workdir, cmd), user="agent")
+async def _run_eval_cmd(
+    ev: Sandbox,
+    workdir: str,
+    cmd: str,
+    timeout: int,
+    *,
+    language: str = "",
+) -> tuple[float, bool, str, str]:
+    await ev.write_file(_EVAL, _eval_cmd_script_body(workdir, cmd, language=language), user="agent")
     await ev.exec(f"chmod 755 {_EVAL}", user="agent", check=False, timeout=30)
-    ec, _, _ = await ev.exec(f"bash {_EVAL}", user="agent", check=False, timeout=timeout)
-    return (1.0 if ec == 0 else 0.0), ec == 0
+    ec, out, err = await ev.exec(f"bash {_EVAL}", user="agent", check=False, timeout=timeout)
+    return (1.0 if ec == 0 else 0.0), ec == 0, out or "", err or ""
