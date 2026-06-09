@@ -1,0 +1,155 @@
+# Job: Phase C PD Pilot 12-run bench sweep.
+#
+# Matrix: BSZ {1,4,16,64} × ctx {1024,8192,32768} × r1 = 4 × 3 × 1 = 12 runs.
+#
+# Subset of Phase A grid for comparison: low/mid/high BSZ × short/mid/long ctx.
+# Router endpoint tested and ready; prefill /health is expected 503 (PD design).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: phase-c-pd-pilot-bench
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    glm51.bench: "phase-c-pd-pilot"
+spec:
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: glm51-pd
+        glm51.bench: "phase-c-pd-pilot"
+    spec:
+      serviceAccountName: glm51-pd
+      restartPolicy: Never
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        node.kubernetes.io/instance-type: p5en.48xlarge
+      tolerations:
+        - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    # P1-2 fix 2026-06-03: 实际 sts label 用的是 `glm51.role`,不是 `glm51.component`
+                    # 写错会让 podAntiAffinity matchExpressions 不匹配任何 pod,
+                    # antiAffinity 实际不生效,bench pod 可能跟 prefill/decode/router 调到同一节点 → CPU 抢占污染数字
+                    - { key: app, operator: In, values: [glm51-pd] }
+                    - { key: glm51.role, operator: In, values: ["prefill", "decode", "router"] }
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: bench
+          image: 559050239029.dkr.ecr.us-east-2.amazonaws.com/glm51-pd:deepep-uccl-mooncake-latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: glm51-pd-env-efa-base }
+          env:
+            - name: SVC_URL
+              value: "http://glm51-pd-router.glm51-pd.svc.cluster.local:8000"
+            - name: MODEL_NAME
+              value: "glm51-pd"
+            - name: TOKENIZER_PATH
+              value: "/mnt/local-models/GLM-5.1-FP8"
+            - name: LABEL_PREFIX
+              value: "C_pd_pilot"
+            - name: LOG_DIR_PREFIX
+              value: "phase-c-pd-pilot"
+          resources:
+            requests:
+              cpu: "8"
+              memory: "16Gi"
+            limits:
+              cpu: "16"
+              memory: "32Gi"
+          volumeMounts:
+            - { name: fsx, mountPath: /fsx }
+            - { name: local-models, mountPath: /mnt/local-models, readOnly: true }
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -uo pipefail
+              echo "[bench] start $(date -u +%FT%TZ) target=$SVC_URL model=$MODEL_NAME label=$LABEL_PREFIX"
+
+              # 1. Wait for router /health or /v1/models 200 (up to 10 polls × 30s = 5min)
+              # Router already verified working, so this is a quick check.
+              for i in $(seq 1 10); do
+                HC=$(curl -sf -o /dev/null -w '%{http_code}' "$SVC_URL/v1/models" 2>/dev/null || echo "wait")
+                echo "[bench][health $i/10] $HC at $(date -u +%H:%M:%S)"
+                [ "$HC" = "200" ] && break
+                sleep 30
+              done
+              if [ "$HC" != "200" ]; then
+                echo "[bench] ROUTER HEALTH TIMEOUT — abort"
+                exit 1
+              fi
+              echo "[bench] ROUTER OK at $(date -u +%FT%TZ)"
+
+              # 2. Prepare output dir + CSV header
+              TS=$(date -u +%Y%m%dT%H%M%SZ)
+              LOG_BASE=/fsx/results/${LOG_DIR_PREFIX}-${TS}
+              mkdir -p "$LOG_BASE"
+              CSV="$LOG_BASE/${LOG_DIR_PREFIX}.csv"
+              echo "ts,label,replica,bsz,ctx,output_len,num_prompts,req_throughput,output_tok_throughput,mean_ttft_ms,p99_ttft_ms,mean_tpot_ms,p99_tpot_ms,notes" > "$CSV"
+              echo "[bench] LOG_BASE=$LOG_BASE"
+
+              # 3. 4 × 3 × 1 = 12 runs (BSZ {1,4,16,64} × ctx {1024,8192,32768} × r1)
+              # Capture rc/parse failure into NOTES + N/A row; never abort sweep.
+              FAILS=0
+              TOTAL=0
+              REP="r1"
+              for CTX in 1024 8192 32768; do
+                for BSZ in 1 4 16 64; do
+                  TOTAL=$((TOTAL+1))
+                  LABEL="${LABEL_PREFIX}_${BSZ}bsz_${CTX}ctx_${REP}"
+                  NUM_PROMPTS=$((BSZ * 4))
+                  LOG="$LOG_BASE/${LABEL}.log"
+                  echo ""
+                  echo "===== [$TOTAL/12] [$(date -u +%H:%M:%S)] $LABEL  (num_prompts=$NUM_PROMPTS, bsz=$BSZ, ctx=$CTX) ====="
+                  NOTES=""
+                  timeout 1800 python3 -m sglang.bench_serving \
+                    --backend sglang --base-url "$SVC_URL" \
+                    --model "$MODEL_NAME" --tokenizer "$TOKENIZER_PATH" \
+                    --dataset-name random \
+                    --random-input-len $CTX --random-output-len 256 \
+                    --num-prompts $NUM_PROMPTS --max-concurrency $BSZ \
+                    --request-rate inf > "$LOG" 2>&1
+                  RC=$?
+                  if [ $RC -ne 0 ]; then
+                    NOTES="bench_rc=$RC"
+                    FAILS=$((FAILS+1))
+                    echo "[bench] FAIL: $LABEL rc=$RC (continuing — N/A row)"
+                  fi
+
+                  REQ_THRU=$(grep -E "^Request throughput" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+                  TOK_THRU=$(grep -E "^Output token throughput" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+                  MEAN_TTFT=$(grep -E "^Mean TTFT" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+                  P99_TTFT=$(grep -E "^P99 TTFT" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+                  MEAN_TPOT=$(grep -E "^Mean TPOT" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+                  P99_TPOT=$(grep -E "^P99 TPOT" "$LOG" | tail -1 | grep -oE "[0-9]+\.[0-9]+" | tail -1)
+
+                  if [ -z "$MEAN_TPOT" ]; then
+                    [ -z "$NOTES" ] && NOTES="parse_failed"
+                  fi
+                  echo "$(date -u +%FT%TZ),$LABEL,$REP,$BSZ,$CTX,256,$NUM_PROMPTS,${REQ_THRU:-},${TOK_THRU:-},${MEAN_TTFT:-},${P99_TTFT:-},${MEAN_TPOT:-},${P99_TPOT:-},${NOTES}" >> "$CSV"
+                  echo "[bench] $LABEL: req_thru=${REQ_THRU:-NA} tok_thru=${TOK_THRU:-NA} mean_ttft=${MEAN_TTFT:-NA} mean_tpot=${MEAN_TPOT:-NA} p99_tpot=${P99_TPOT:-NA}"
+                done
+              done
+
+              echo ""
+              echo "===== SWEEP DONE: $TOTAL runs, $FAILS failed ====="
+              echo "[bench] CSV: $CSV"
+              cat "$CSV"
+              touch "$LOG_BASE/SWEEP_DONE"
+              exit 0
+      volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: glm51-pd-fsx }
+        - name: local-models
+          hostPath:
+            path: /mnt/local-models
+            type: Directory

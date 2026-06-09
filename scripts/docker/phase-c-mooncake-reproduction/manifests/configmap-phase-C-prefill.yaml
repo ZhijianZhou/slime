@@ -1,0 +1,126 @@
+# ConfigMap: Phase C — PD-disaggregated PREFILL group launch arguments.
+#
+# Reference: SharonNi 671B 2P2D production manifest:
+#   sharon_pd_ref/02-glm51-2p2d-skills/glm51-2p2d-serving/manifests/01-prefill-configmap.yaml
+# adapted for GLM-5.1 FP8 on 4× p5en. mooncake (EFA) backend for KV-cache transfer.
+#
+# Topology: 2 nodes × 8 GPU = 16 ranks. TP=8 PP=2, mem-frac 0.65, normal deepep.
+#
+# NOTE on --mem-fraction-static 0.65 (vs SharonNi reference's 0.85):
+# SharonNi's 0.85 is for STANDALONE serving (no co-located training).
+# Our customer scenario is COLOCATE-WITH-TRAINING: Megatron training process
+# occupies ~25-30% of GPU mem on the same device, leaving only ~65% for SGLang.
+# Phases A and B already use 0.65 (matching customer launch.env). Phase C MUST
+# also use 0.65 to preserve the single-variable-per-phase invariant — otherwise
+# C would get a +20% larger KV cache pool "for free", conflating the A->B->C
+# delta (which should isolate topology / a2a effect) with mem-pool size.
+#
+# Prefill-specific tunings live below `args:` (in `prefill_env`) and are
+# expanded by the StatefulSet's pod env-vars (envFrom: configMapRef +
+# explicit env: list). Keeping them here keeps the image clean.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm51-pd-phase-c-prefill
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    app.kubernetes.io/component: launch-args
+    glm51.phase: "C"
+    glm51.role: "prefill"
+data:
+  # Default ports — also exposed in the Service.
+  PREFILL_PORT: "30082"
+  BOOTSTRAP_PORT: "5555"
+  MASTER_PORT: "5757"
+  # ---- KV transfer backend (P0-1 fix 2026-06-03):
+  # 切回 mooncake (proven 980 tok/s @ BSZ=64) — nixl LIBFABRIC backend
+  # 因 rail-pinning 限制只能跑到 0.33 tok/s,详见下方 "KNOWN ISSUE: nixl rail" 段。
+  # mooncake EFA build (USE_EFA=ON) 已通过 W22-W27 系列验证 + W30 doc review 收
+  # 录的 PR #25083 patch + base configmap 删 expandable_segments,完整链路稳定。
+  KV_BACKEND: "mooncake"
+  MOONCAKE_PROTOCOL: "efa"
+
+  # ---- nixl backend env: 现在 KV_BACKEND=mooncake,这些是 noop 但留着方便回滚到 nixl 调试 ----
+  # SGLANG_DISAGGREGATION_NIXL_BACKEND: "LIBFABRIC"
+  # NIXL_LOG_LEVEL: "DEBUG"
+
+  # ---- KNOWN ISSUE: nixl LIBFABRIC rail limitation (历史保留作为 reference) ----
+  # nixl LIBFABRIC backend maps only 2 local-affinity EFA rails per GPU
+  # (based on NUMA topology at libfabric_rail_manager.cpp:710), limiting cross-node
+  # bandwidth to 25 GB/s instead of 200 GB/s (16 EFA × 12.5 GB/s).
+  # HARD-CODED in nixl — 切到 mooncake 是当前的 workaround。
+  NNODES: "2"
+
+  # Prefill-specific SGLang env-vars (mirror Sharon).
+  SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN: "1"
+  SGLANG_MOE_PADDING: "1"
+  SGLANG_ENABLE_JIT_DEEPGEMM: "1"
+  SGLANG_JIT_DEEPGEMM_COMPILE_WORKERS: "32"
+  SGLANG_DG_CACHE_DIR: "/mnt/local-data/sglang/deep_gemm"
+  SGLANG_CHUNKED_PREFIX_CACHE_THRESHOLD: "16384"
+  SGLANG_DISAGGREGATION_HEARTBEAT_INTERVAL: "10"
+  SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT: "181"
+  SGLANG_DISAGGREGATION_WAITING_TIMEOUT: "179"
+  SGLANG_HEALTH_CHECK_MEM_FREE: "50"
+
+  # ---- 真根因修复(2026-06-03,客户找到):去掉 expandable_segments ----
+  # base configmap (glm51-pd-env-efa-base) 设了 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+  # 这会让 PyTorch 用 CUDA VMM API (cuMemCreate / cuMemMap) 分 GPU memory,
+  # 产生低位 VA (0xab/0xac/0xad...)。这种 VMM 映射的 memory **EFA peermem 无法注册**
+  # —— efa_nv_peermem / dmabuf 只认传统 cudaMalloc 分的高位 VA (0x7fxx...)。
+  # 结果: fi_mr_regattr → Bad address (EFAULT) 死循环。
+  # 修复: envFrom 顺序里 phase-c-prefill 在最后,这里设空字符串覆盖 base 的值。
+  # 副作用: 关掉 fragmentation 优化,可能 ~5% 显存利用率损失,可接受。
+  PYTORCH_CUDA_ALLOC_CONF: ""
+
+  # ---- EFA dmabuf path env (留着备用,不影响 expandable_segments 修复) ----
+  FI_HMEM_CUDA_USE_GDRCOPY: "0"
+  FI_HMEM_CUDA_USE_DMABUF: "1"
+  FI_HMEM: "cuda"
+
+  # Override deepep-uccl-latest 镜像内置的 NIXL_PLUGIN_DIR=/opt/nixl-xqun3/...
+  # (那是镜像 build 时残留的 xqun3 fork 路径,但实际镜像里 xqun3 没装,
+  # 走 stock pip 装的 nixl_cu13 plugins,要指向 nixl_cu13.libs/nixl)。
+  NIXL_PLUGIN_DIR: "/usr/local/lib/python3.12/dist-packages/nixl_cu13.libs/nixl"
+
+  args: |
+    --model-path ${MODEL_PATH}
+    --served-model-name glm51-pd
+    --watchdog-timeout 3600
+    --enable-metrics
+    --log-level info
+    --disaggregation-mode prefill
+    --disaggregation-transfer-backend ${KV_BACKEND}
+    --disaggregation-bootstrap-port ${BOOTSTRAP_PORT}
+    --disaggregation-ib-device ${UCCL_IB_HCA}
+    --host 0.0.0.0
+    --port ${PREFILL_PORT}
+    --trust-remote-code
+    --tp-size 8
+    --pp-size 2
+    --nnodes ${NNODES}
+    --node-rank ${NODE_RANK}
+    --dist-init-addr ${MASTER_ADDR}:${MASTER_PORT}
+    --chunked-prefill-size 16384
+    --mem-fraction-static 0.65
+    --max-running-requests 8
+    --context-length 47168
+    --attention-backend nsa
+    --nsa-prefill-backend flashmla_sparse
+    --page-size 64
+    --crash-dump-folder /mnt/local-data/sglang/logs
+    --tool-call-parser glm47
+    --reasoning-parser glm45
+    --tokenizer-worker-num 8
+    --enable-dynamic-batch-tokenizer
+    --dynamic-batch-tokenizer-batch-size 8
+    --enable-nsa-prefill-context-parallel
+    --nsa-prefill-cp-mode round-robin-split
+    --ep-dispatch-algorithm dynamic
+    --eplb-algorithm deepseek
+    --disable-shared-experts-fusion
+    --deepep-mode normal
+    --moe-a2a-backend deepep
+    --dp-size 1
+    --moe-dense-tp-size 1

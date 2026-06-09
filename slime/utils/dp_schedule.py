@@ -47,6 +47,68 @@ from slime.utils.seqlen_balancing import expand_bins_by_splitting, first_fit_pac
 logger = logging.getLogger(__name__)
 
 
+def _append_if_present(data: dict, key: str, value: Any) -> None:
+    if key in data:
+        data[key].append(value)
+
+
+def pad_train_data_to_global_batch(data: dict, *, global_batch_size: int) -> int:
+    """Pad a short rollout batch with zero-loss dummy rollouts.
+
+    This is a fault-tolerance fallback for rollout functions that can return
+    fewer rollouts than requested after wall-clock timeouts or recoverable
+    serving errors. Padding happens after reward post-processing, so dummy
+    rollouts do not affect reward normalization; they only satisfy DP schedule
+    shape requirements and contribute zero gradient through ``loss_masks``.
+
+    Returns the number of dummy rollouts appended.
+    """
+    rollout_ids = data["rollout_ids"]
+    unique_rollout_ids = list(dict.fromkeys(rollout_ids))
+    missing = global_batch_size - len(unique_rollout_ids)
+    if missing <= 0:
+        return 0
+
+    used_ids = set(unique_rollout_ids)
+    next_rollout_id = max([rid for rid in used_ids if isinstance(rid, int)], default=-1) + 1
+    next_sample_index = min([idx for idx in data.get("sample_indices", []) if isinstance(idx, int)], default=0) - 1
+
+    for pad_i in range(missing):
+        while next_rollout_id in used_ids:
+            next_rollout_id += 1
+        used_ids.add(next_rollout_id)
+
+        data["tokens"].append([0, 0])
+        data["response_lengths"].append(1)
+        data["rewards"].append(0.0)
+        data["raw_reward"].append(0.0)
+        data["truncated"].append(0)
+        data["sample_indices"].append(next_sample_index - pad_i)
+        data["rollout_ids"].append(next_rollout_id)
+        data["loss_masks"].append([0])
+        data["rollout_mask_sums"].append(0)
+
+        _append_if_present(data, "round_number", -1)
+        _append_if_present(data, "rollout_log_probs", [0.0])
+        _append_if_present(data, "rollout_routed_experts", None)
+        _append_if_present(data, "prompt", "")
+        _append_if_present(data, "teacher_log_probs", None)
+        _append_if_present(
+            data,
+            "metadata",
+            {
+                "padding": True,
+                "padding_reason": "rollout_batch_shortfall",
+                "loss_mask_sum": 0,
+            },
+        )
+        _append_if_present(data, "multimodal_train_inputs", None)
+
+        next_rollout_id += 1
+
+    return missing
+
+
 def _pack_step_into_mbs(
     step_lengths: list[int],
     *,

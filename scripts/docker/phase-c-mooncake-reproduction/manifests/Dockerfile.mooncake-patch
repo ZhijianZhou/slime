@@ -1,0 +1,109 @@
+# Layer mooncake-transfer-engine onto deepep-uccl base.
+# Base already has: SGLang 0.5.12.post1, UCCL deep_ep_wrapper, nixl_cu13.
+# We add: mooncake transfer engine with EFA + CUDA support (NO -DWITH_EP — EP module
+# is EFA NO-GO per memory note nixl-efa-p5en-cross-node-findings / mooncake-ep-p5en-no-go).
+ARG BASE_IMAGE=559050239029.dkr.ecr.us-east-2.amazonaws.com/glm51-pd:deepep-uccl-latest
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Mooncake build deps (cmake/ninja for build; git/curl/wget for fetch)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl wget ca-certificates \
+    cmake ninja-build pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# Go 1.23 (Mooncake transfer engine needs Go; pin to known-good version from g7e build)
+RUN curl -fsSL https://go.dev/dl/go1.23.4.linux-amd64.tar.gz | tar -C /usr/local -xz
+ENV PATH=/usr/local/go/bin:/root/go/bin:$PATH
+ENV GOPATH=/root/go
+
+# Clone + build mooncake-transfer-engine ONLY.
+# USE_EFA=ON: libfabric EFA transport (the whole point — 48.8 GB/s on g7e Tokyo).
+# USE_CUDA=ON: GPU memory transfer.
+# NO -DWITH_EP: EP module EFA NO-GO (cap by fi_mr_reg, see memory).
+ARG MOONCAKE_REF=main
+RUN git clone https://github.com/kvcache-ai/Mooncake.git /opt/Mooncake && \
+    cd /opt/Mooncake && \
+    git checkout ${MOONCAKE_REF} && \
+    bash dependencies.sh -y
+
+RUN cd /opt/Mooncake && \
+    mkdir -p build && cd build && \
+    cmake .. \
+        -DUSE_EFA=ON \
+        -DUSE_CUDA=ON \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo && \
+    make -j$(nproc)
+
+# CRITICAL: Purge stale stock pip mooncake wheel from base image before installing
+# our EFA-enabled local build. Stock wheel ships a 3.8 MB engine.so without EFA
+# support; if it stays on sys.path Python loads it instead of our 64 MB EFA build,
+# silently falling back to RdmaTransport which fails fi_mr_reg on EFA (cap ~16-32MB).
+# See W19 root-cause memo / nixl-efa-p5en-cross-node-findings memory note.
+RUN pip3 uninstall -y mooncake_transfer_engine_cuda13 mooncake_transfer_engine || true && \
+    rm -rf /usr/local/lib/python3.12/dist-packages/mooncake \
+           /usr/local/lib/python3.12/dist-packages/mooncake_transfer_engine_cuda13* \
+           /usr/local/lib/python3.12/dist-packages/mooncake_transfer_engine-*.dist-info \
+           /usr/local/lib/python3.12/dist-packages/__editable__.mooncake_transfer_engine*.pth
+
+# Install Python bindings per official docs (manual copy + editable install)
+RUN cd /opt/Mooncake/build && \
+    cp mooncake-integration/engine.cpython-*.so ../mooncake-wheel/mooncake/ && \
+    cp mooncake-integration/store.cpython-*.so  ../mooncake-wheel/mooncake/ && \
+    cp mooncake-common/libasio.so               ../mooncake-wheel/mooncake/ && \
+    cd .. && pip3 install -e ./mooncake-wheel --no-build-isolation
+
+# Convenience: bench binary on PATH
+ENV PATH=/opt/Mooncake/build/mooncake-transfer-engine/example:$PATH
+
+# FAIL-FAST static sanity check (no Python import — docker build has no libcuda.so.1).
+# Verifies the EFA-enabled engine.so (~64 MB) is in place at /opt/Mooncake/...
+# Catches shadowing regressions and stale-wheel slip-ins at build time.
+# Uses `set -e` script form so any check failure aborts the RUN.
+RUN bash -e -c '\
+    SO=$(ls /opt/Mooncake/mooncake-wheel/mooncake/engine.cpython-*.so 2>/dev/null | head -1); \
+    if [ -z "$SO" ] || [ ! -f "$SO" ]; then echo "FATAL: engine.so missing under /opt/Mooncake/mooncake-wheel/mooncake/"; exit 1; fi; \
+    SIZE=$(stat -c%s "$SO"); \
+    echo "engine.so path: $SO"; \
+    echo "engine.so size: $SIZE bytes"; \
+    if [ "$SIZE" -le 30000000 ]; then echo "FATAL: engine.so $SIZE < 30MB --> NOT EFA build (stale wheel?)"; exit 1; fi; \
+    EFA_SYMS=$(nm -D "$SO" 2>/dev/null | grep -c -i efa || true); \
+    echo "EFA symbols (case-insensitive): $EFA_SYMS"; \
+    if [ "$EFA_SYMS" -lt 50 ]; then echo "FATAL: EFA syms $EFA_SYMS < 50 --> not USE_EFA=ON build"; exit 1; fi; \
+    EFA_CTX=$(nm -D "$SO" 2>/dev/null | grep -c EfaContext || true); \
+    echo "EfaContext symbols: $EFA_CTX"; \
+    if [ "$EFA_CTX" -lt 20 ]; then echo "FATAL: EfaContext $EFA_CTX < 20"; exit 1; fi; \
+    EFA_TR=$(nm -D "$SO" 2>/dev/null | grep -c EfaTransport || true); \
+    echo "EfaTransport symbols: $EFA_TR"; \
+    if [ "$EFA_TR" -lt 5 ]; then echo "FATAL: EfaTransport syms $EFA_TR < 5"; exit 1; fi; \
+    EFA_INIT_STR=$(strings "$SO" 2>/dev/null | grep -c "EfaTransport: Initialized EFA device" || true); \
+    if [ "$EFA_INIT_STR" -lt 1 ]; then echo "FATAL: EfaTransport runtime init string missing"; exit 1; fi; \
+    echo "=== EFA-enabled engine.so VERIFIED (size=$SIZE EFA_syms=$EFA_SYMS EfaContext=$EFA_CTX EfaTransport=$EFA_TR) ===" \
+'
+
+# Verify Python's import system resolves mooncake.engine to OUR build (not stale stock).
+# Use importlib.util.find_spec — this only inspects the loader, does NOT trigger the
+# C++ extension load (which would need libcuda.so.1, unavailable at docker build time).
+RUN python3 -c "import importlib.util; spec = importlib.util.find_spec('mooncake.engine'); assert spec is not None, 'mooncake.engine spec not found'; assert '/opt/Mooncake' in (spec.origin or ''), f'WRONG path: {spec.origin}'; print(f'mooncake.engine resolves to: {spec.origin}')"
+
+# Verify NO stale stock mooncake artifacts shadow our /opt/Mooncake build at runtime.
+# (The editable install legitimately creates an INSTALLER record + .pth pointing to
+# /opt/Mooncake/mooncake-wheel; that's expected. We only fail on stock cuda13 wheel
+# or a real mooncake package dir copy under dist-packages.)
+RUN bash -e -c '\
+    DP=/usr/local/lib/python3.12/dist-packages; \
+    if compgen -G "$DP/mooncake_transfer_engine_cuda13*" >/dev/null; then echo "FATAL: stale stock cuda13 wheel still present"; exit 1; fi; \
+    if [ -f "$DP/mooncake/engine.cpython-312-x86_64-linux-gnu.so" ]; then echo "FATAL: stale engine.so still in $DP/mooncake/"; exit 1; fi; \
+    if [ -d "$DP/mooncake" ] && [ ! -L "$DP/mooncake" ]; then \
+        ENGINE_FILES=$(find "$DP/mooncake" -name "engine.cpython-*.so" 2>/dev/null); \
+        if [ -n "$ENGINE_FILES" ]; then echo "FATAL: stale engine.so under $DP/mooncake: $ENGINE_FILES"; exit 1; fi; \
+    fi; \
+    echo "no stale stock mooncake wheels shadowing /opt/Mooncake build" \
+'
+
+LABEL mooncake.te="enabled" \
+      mooncake.ep="DISABLED (EFA NO-GO)" \
+      mooncake.efa="USE_EFA=ON" \
+      mooncake.cuda="USE_CUDA=ON" \
+      mooncake.base="deepep-uccl-latest"

@@ -291,7 +291,8 @@ class SGLangEngine(RayActor):
         if self.node_rank != 0:
             return
         # flush cache will not return status_code 200 when there are pending requests
-        for _ in range(60):
+        retries = int(os.environ.get("SLIME_SGLANG_FLUSH_CACHE_RETRIES", "60"))
+        for _ in range(retries):
             try:
                 response = requests.get(f"http://{self.server_host}:{self.server_port}/flush_cache")
                 if response.status_code == 200:

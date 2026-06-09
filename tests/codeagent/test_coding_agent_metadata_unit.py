@@ -1,8 +1,11 @@
 import json
+from types import SimpleNamespace
 
 import pandas as pd
+from aiohttp import ClientResponseError
 
 from examples.coding_agent_rl import generate as cagent_generate
+from examples.coding_agent_rl.sandbox import ClaudeRunResult
 from slime.utils.types import Sample
 
 
@@ -47,6 +50,118 @@ def test_metadata_loads_swesmith_bug_patch_from_source_parquet(tmp_path):
     md = cagent_generate._metadata(sample)
 
     assert md["swe_smith_bug_patch"] == bug_patch
+
+
+def test_metadata_preserves_error2task_payload():
+    sample = Sample(
+        prompt="fix bug",
+        label="case_123",
+        metadata={
+            "instance_id": "case_123",
+            "image": "image",
+            "workdir": "/workspace",
+            "eval_cmd": "pytest",
+            "error2task": {
+                "reward_backend": "error2task",
+                "test_bundle": "tasks/case_123/tests",
+            },
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert md["error2task"] == {
+        "reward_backend": "error2task",
+        "test_bundle": "tasks/case_123/tests",
+    }
+
+
+def test_abort_result_writes_claude_diagnostics_to_sidecar(tmp_path):
+    sample = Sample(
+        prompt="fix bug",
+        label="repo__repo-1",
+        index=3,
+        group_index=0,
+        session_id="session-1",
+        metadata={"instance_id": "repo__repo-1"},
+    )
+    args = SimpleNamespace(save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"))
+    result = ClaudeRunResult(
+        exit_code=7,
+        trajectory_path="/testbed/claude_code_trajectory.jsonl",
+        trajectory_jsonl='{"type":"result","subtype":"error"}\n',
+    )
+
+    aborted = cagent_generate._abort_result(
+        sample,
+        "adapter_session_empty",
+        args=args,
+        instance_id="repo__repo-1",
+        session_id="session-1",
+        claude_result=result,
+    )[0]
+
+    diag_path = tmp_path / "claude_diagnostics" / "session-1.json"
+    assert diag_path.exists()
+    payload = json.loads(diag_path.read_text())
+    assert payload["instance_id"] == "repo__repo-1"
+    assert payload["session_id"] == "session-1"
+    assert payload["claude_exit_code"] == 7
+    assert payload["claude_trajectory_jsonl"] == '{"type":"result","subtype":"error"}\n'
+    assert aborted.metadata["claude_exit_code"] == 7
+    assert aborted.metadata["claude_diagnostic_path"] == str(diag_path)
+    assert "claude_trajectory_jsonl" not in aborted.metadata
+
+
+def test_exception_metadata_records_ags_execute_404():
+    request_info = SimpleNamespace(
+        method="POST",
+        real_url="https://8000-sandbox-id.ap-guangzhou.tencentags.com/execute",
+    )
+    exc = ClientResponseError(request_info=request_info, history=(), status=404, message="Not Found")
+
+    metadata = cagent_generate._exception_metadata(exc, sandbox_id="sandbox-id")
+
+    assert metadata["sandbox_id"] == "sandbox-id"
+    assert metadata["rollout_exception_type"] == "ClientResponseError"
+    assert metadata["rollout_exception_status"] == 404
+    assert metadata["rollout_exception_url"] == "https://8000-sandbox-id.ap-guangzhou.tencentags.com/execute"
+    assert metadata["rollout_exception_endpoint"] == "/execute"
+    assert metadata["rollout_exception_is_ags_execute_404"] is True
+
+
+def test_record_exception_updates_claude_diagnostic_sidecar(tmp_path):
+    diag_path = tmp_path / "session-1.json"
+    diag_path.write_text(json.dumps({"session_id": "session-1"}) + "\n")
+    exception_metadata = {
+        "rollout_exception_type": "ClientResponseError",
+        "rollout_exception_status": 404,
+        "rollout_exception_endpoint": "/execute",
+    }
+
+    cagent_generate._record_exception_in_diagnostic(
+        {"claude_diagnostic_path": str(diag_path)},
+        exception_metadata,
+    )
+
+    payload = json.loads(diag_path.read_text())
+    assert payload["session_id"] == "session-1"
+    assert payload["rollout_exception"] == exception_metadata
+
+
+def test_timeline_root_defaults_to_rollout_timelines_next_to_debug_rollout(tmp_path, monkeypatch):
+    monkeypatch.delenv("SWE_ROLLOUT_TIMELINE_DIR", raising=False)
+    args = SimpleNamespace(save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"))
+
+    assert cagent_generate._timeline_root_from_args(args) == tmp_path / "rollout_timelines"
+
+
+def test_timeline_root_can_be_overridden(tmp_path, monkeypatch):
+    override = tmp_path / "custom-timeline"
+    monkeypatch.setenv("SWE_ROLLOUT_TIMELINE_DIR", str(override))
+    args = SimpleNamespace(save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"))
+
+    assert cagent_generate._timeline_root_from_args(args) == override
 
 
 def test_metadata_detects_swesmith_from_source_parquet_when_prompt_metadata_lacks_data_source(tmp_path):

@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from slime.agent import timeline
+
 logger = logging.getLogger(__name__)
 
 
@@ -548,6 +550,15 @@ class AGSSandbox:
             raise RuntimeError("AGSSandbox is not started")
 
         full_cmd = self._shell_quote_cmd(cmd, user=user, env=env)
+        timeline_session_id = getattr(self, "timeline_session_id", "")
+        timeline.record(
+            timeline_session_id,
+            "ags_exec_start",
+            sandbox_id=self.sandbox_id,
+            cmd_preview=cmd[:200],
+            user=user,
+            timeout=timeout,
+        )
 
         async def _do():
             return await self._deployment.runtime.execute(
@@ -560,10 +571,33 @@ class AGSSandbox:
                 )
             )
 
-        res = await self._rpc_retry(f"exec({cmd[:60]!r})", _do)
+        try:
+            res = await self._rpc_retry(f"exec({cmd[:60]!r})", _do)
+        except Exception as e:
+            request_info = getattr(e, "request_info", None)
+            timeline.record(
+                timeline_session_id,
+                "ags_exec_error",
+                sandbox_id=self.sandbox_id,
+                cmd_preview=cmd[:200],
+                error_type=type(e).__name__,
+                error_message=str(e)[:500],
+                status=getattr(e, "status", None),
+                url=str(getattr(request_info, "real_url", "") or "") or None,
+            )
+            raise
         exit_code = int(getattr(res, "exit_code", 0))
         stdout = getattr(res, "stdout", "") or ""
         stderr = getattr(res, "stderr", "") or ""
+        timeline.record(
+            timeline_session_id,
+            "ags_exec_end",
+            sandbox_id=self.sandbox_id,
+            cmd_preview=cmd[:200],
+            exit_code=exit_code,
+            stdout_chars=len(stdout),
+            stderr_chars=len(stderr),
+        )
         if check and exit_code != 0:
             raise RuntimeError(f"ags exec failed (exit={exit_code}): {cmd[:120]}\n{stderr[:400]}")
         return exit_code, stdout, stderr

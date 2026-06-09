@@ -1,0 +1,183 @@
+# Phase C — PD-disaggregated DECODE StatefulSet.
+#
+# Topology: 2 nodes × 8 GPU = 16 ranks (TP=16, DP=16 dp-attention, low_latency
+# deepep, mem-frac 0.65). EAGLE OFF (ENABLE_EAGLE=0).
+#
+# podAntiAffinity rejects ALL phase=C pods so prefill + decode each occupy
+# disjoint p5en nodes (4 nodes total: 2 prefill + 2 decode).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: glm51-pd-decode
+  namespace: glm51-pd
+  labels:
+    app: glm51-pd
+    glm51.phase: "C"
+    glm51.role: "decode"
+spec:
+  clusterIP: None
+  selector:
+    app: glm51-pd
+    glm51.phase: "C"
+    glm51.role: "decode"
+  ports:
+    - { name: http,      port: 30081, targetPort: 30081 }
+    - { name: bootstrap, port: 5555,  targetPort: 5555  }
+    - { name: dist-init, port: 5757,  targetPort: 5757  }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: glm51-pd-decode
+  namespace: glm51-pd
+spec:
+  serviceName: glm51-pd-decode
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: glm51-pd
+      glm51.phase: "C"
+      glm51.role: "decode"
+  template:
+    metadata:
+      labels:
+        app: glm51-pd
+        glm51.phase: "C"
+        glm51.role: "decode"
+    spec:
+      serviceAccountName: glm51-pd
+      terminationGracePeriodSeconds: 120
+      restartPolicy: Always
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      hostIPC: true
+      affinity:
+        podAntiAffinity:
+          # Same scope as prefill — only serving pods (prefill+decode) anti-affine.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - { key: app,         operator: In, values: [glm51-pd] }
+                  - { key: glm51.phase, operator: In, values: ["C"] }
+                  - { key: glm51.role,  operator: In, values: ["prefill", "decode"] }
+              topologyKey: kubernetes.io/hostname
+      tolerations:
+        - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
+      nodeSelector:
+        node.kubernetes.io/instance-type: p5en.48xlarge
+      containers:
+        - name: sglang
+          # deepep-uccl-latest = Sharon-patched deep_ep_wrapper (UCCL), required:
+          # stock SGLang deepep SEGVs in deep_ep/buffer.py:124 on p5en.
+          image: 559050239029.dkr.ecr.us-east-2.amazonaws.com/glm51-pd:deepep-uccl-mooncake-latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: glm51-pd-env-efa-base }
+            - configMapRef: { name: glm51-pd-env-uccl-coexist }
+            - configMapRef: { name: glm51-pd-phase-c-decode }
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: MODEL_PATH
+              # FP8 weights — matches Phase C invariant.
+              value: "/mnt/local-models/GLM-5.1-FP8"
+            - name: NNODES
+              value: "2"
+            - name: MASTER_ADDR
+              value: "glm51-pd-decode-0.glm51-pd-decode.glm51-pd.svc.cluster.local"
+          ports:
+            - { name: http,      containerPort: 30081 }
+            - { name: bootstrap, containerPort: 5555  }
+            - { name: dist-init, containerPort: 5757  }
+          securityContext:
+            privileged: true
+            capabilities:
+              add: ["IPC_LOCK", "SYS_PTRACE"]
+          resources:
+            requests:
+              nvidia.com/gpu: 8
+              vpc.amazonaws.com/efa: 16
+              memory: 1500Gi
+              cpu: 64
+              hugepages-2Mi: 5Gi
+            limits:
+              nvidia.com/gpu: 8
+              vpc.amazonaws.com/efa: 16
+              memory: 1500Gi
+              cpu: 96
+              hugepages-2Mi: 5Gi
+          volumeMounts:
+            - { name: fsx,         mountPath: /fsx }
+            - { name: shm,         mountPath: /dev/shm }
+            - { name: launch-args, mountPath: /etc/sglang-args }
+            - { name: local-models, mountPath: /mnt/local-models, readOnly: true }
+            - { name: local-data,  mountPath: /mnt/local-data }
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              POD_NAME=${POD_NAME:?}
+              NODE_RANK=$(echo "${POD_NAME}" | grep -oE '[0-9]+$')
+              export NODE_RANK
+              echo "[entrypoint] NODE_RANK=${NODE_RANK} MASTER=${MASTER_ADDR} MODEL=${MODEL_PATH} ENABLE_EAGLE=${ENABLE_EAGLE:-0}"
+
+              # Apply SGLang PR #25083 backport (mooncake EFA protocol via
+              # MOONCAKE_PROTOCOL env). 2-line patch hot-overlaid on top of
+              # the image; FSx PVC mounts /fsx in every pod.
+              if [ -f /fsx/sglang-patches/mooncake_transfer_engine.py ]; then
+                cp /fsx/sglang-patches/mooncake_transfer_engine.py \
+                   /sgl-workspace/sglang/python/sglang/srt/distributed/device_communicators/mooncake_transfer_engine.py
+                echo "[entrypoint] applied PR #25083 mooncake_transfer_engine.py patch"
+              fi
+              if [ -f /fsx/sglang-patches/model_runner.py ]; then
+                cp /fsx/sglang-patches/model_runner.py \
+                   /sgl-workspace/sglang/python/sglang/srt/model_executor/model_runner.py
+                echo "[entrypoint] applied PR #25083 model_runner.py patch"
+              fi
+
+              if command -v fi_info >/dev/null 2>&1; then
+                UCCL_IB_HCA=$(fi_info -p efa | awk '/domain:/ {print $2}' \
+                  | sed 's/-rdm$//;s/-dgrm$//' | sort -u | paste -sd,)
+                export UCCL_IB_HCA
+                echo "[entrypoint] UCCL_IB_HCA=${UCCL_IB_HCA}"
+              fi
+
+              SITE=$(python3 -c "import site; print(site.getsitepackages()[0])")
+              if [ -d "${SITE}/nixl_cu13" ] && [ ! -e "${SITE}/nixl" ]; then
+                ln -sf "${SITE}/nixl_cu13" "${SITE}/nixl"
+              fi
+
+              ARGS=$(envsubst < /etc/sglang-args/args | tr '\n' ' ')
+              # Optionally append EAGLE flags from configmap if ENABLE_EAGLE=1.
+              # ENABLE_EAGLE default=0 per configmap. NEVER toggle from sub-agent
+              # for the C_pd primary run.
+              if [ "${ENABLE_EAGLE:-0}" = "1" ] && [ -f /etc/sglang-args/args_eagle_extra ]; then
+                EXTRA=$(envsubst < /etc/sglang-args/args_eagle_extra | tr '\n' ' ')
+                ARGS="${ARGS} ${EXTRA}"
+                echo "[entrypoint] EAGLE enabled, appended: ${EXTRA}"
+              fi
+
+              echo "[entrypoint] >>> python3 -m sglang.launch_server ${ARGS}"
+              exec python3 -m sglang.launch_server ${ARGS}
+      volumes:
+        - name: fsx
+          persistentVolumeClaim: { claimName: glm51-pd-fsx }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 32Gi }
+        - name: launch-args
+          configMap:
+            name: glm51-pd-phase-c-decode
+            items:
+              - { key: args,             path: args             }
+              - { key: args_eagle_extra, path: args_eagle_extra }
+            defaultMode: 0444
+        - name: local-models
+          hostPath:
+            path: /mnt/local-models
+            type: Directory
+        - name: local-data
+          hostPath:
+            path: /mnt/local-data
+            type: Directory

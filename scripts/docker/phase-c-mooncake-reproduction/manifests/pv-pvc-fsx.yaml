@@ -1,0 +1,57 @@
+# PV / PVC binding the new us-east-2 FSx Lustre filesystem fs-0929670c18236ca3f.
+#
+# Reference: https://github.com/kubernetes-sigs/aws-fsx-csi-driver
+# The FSx CSI driver must be installed in the EKS cluster:
+#   helm repo add aws-fsx-csi-driver https://kubernetes-sigs.github.io/aws-fsx-csi-driver/
+#   helm install aws-fsx-csi-driver aws-fsx-csi-driver/aws-fsx-csi-driver -n kube-system
+#
+# Substitute MOUNT_NAME with the value reported by `aws fsx describe-file-systems`:
+#   aws fsx describe-file-systems --region us-east-2 --file-system-ids fs-0929670c18236ca3f \
+#     --query 'FileSystems[0].LustreConfiguration.MountName' --output text
+#   -> ymadnb4v   (per task description)
+#
+# DNS name (for fsx-csi-driver):
+#   fs-0929670c18236ca3f.fsx.us-east-2.amazonaws.com
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: glm51-pd-fsx-sc
+provisioner: fsx.csi.aws.com
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: glm51-pd-fsx
+  labels:
+    app.kubernetes.io/name: glm51-pd
+spec:
+  capacity:
+    storage: 4800Gi              # match the actual FSx size; this is the guaranteed minimum
+  volumeMode: Filesystem
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: glm51-pd-fsx-sc
+  csi:
+    driver: fsx.csi.aws.com
+    volumeHandle: fs-0929670c18236ca3f
+    volumeAttributes:
+      dnsname: fs-0929670c18236ca3f.fsx.us-east-2.amazonaws.com
+      mountname: ymadnb4v
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: glm51-pd-fsx
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: glm51-pd-fsx-sc
+  resources:
+    requests:
+      storage: 4800Gi
+  volumeName: glm51-pd-fsx

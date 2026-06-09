@@ -1,0 +1,132 @@
+# ConfigMap: Phase C — PD-disaggregated DECODE group launch arguments.
+#
+# Reference: SharonNi 671B 2P2D production manifest:
+#   sharon_pd_ref/02-glm51-2p2d-skills/glm51-2p2d-serving/manifests/02-decode-configmap.yaml
+# adapted for GLM-5.1 FP8 on 4× p5en. mooncake (EFA) backend for KV-cache transfer.
+#
+# Topology: 2 nodes × 8 GPU = 16 ranks. TP=16 DP=16 with dp-attention,
+# mem-frac 0.65, low_latency deepep, max-running-requests 256.
+#
+# NOTE on --mem-fraction-static 0.65 (vs SharonNi reference's 0.74):
+# SharonNi's 0.74 is for STANDALONE serving (no co-located training).
+# Our customer scenario is COLOCATE-WITH-TRAINING: Megatron training process
+# occupies ~25-30% of GPU mem on the same device, leaving only ~65% for SGLang.
+# Phases A and B already use 0.65 (matching customer launch.env). Phase C MUST
+# also use 0.65 to preserve the single-variable-per-phase invariant — otherwise
+# C would get a +9-20% larger KV cache pool "for free", conflating the A->B->C
+# delta (which should isolate topology / a2a effect) with mem-pool size.
+#
+# CAVEAT: 0.65 may be tight on decode (TP=16 + DP-attention replicates Attention
+# weights per rank → memory pressure). If we OOM, the fallback hierarchy is:
+#   1. Shorten --context-length 131072 -> 47168 (customer's actual max-request-tokens)
+#   2. Increase PP (TP=16 -> TP=8 PP=2)
+#   3. DO NOT raise --mem-fraction-static back to 0.74/0.85 (defeats invariant).
+#
+# EAGLE speculative decoding is OPT-IN via env ENABLE_EAGLE=1 (sub-experiment
+# C_pd_eagle per plan.md). Default = OFF for the C_pd primary run.
+# To enable, kustomize-patch the StatefulSet to add ENABLE_EAGLE=1; the
+# launcher conditionally appends the speculative flags.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm51-pd-phase-c-decode
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    app.kubernetes.io/component: launch-args
+    glm51.phase: "C"
+    glm51.role: "decode"
+data:
+  DECODE_PORT: "30081"
+  BOOTSTRAP_PORT: "5555"
+  MASTER_PORT: "5757"
+  # ---- KV transfer backend (P0-1 fix 2026-06-03):
+  # 切回 mooncake — nixl LIBFABRIC 因 rail-pinning 只能跑到 0.33 tok/s
+  # mooncake EFA build (USE_EFA=ON) + PR #25083 patch + base configmap 删
+  # expandable_segments 已通过 W22-W27 系列 + W30 doc review 完整验证。
+  KV_BACKEND: "mooncake"
+  MOONCAKE_PROTOCOL: "efa"
+
+  # ---- nixl backend env: 现在 KV_BACKEND=mooncake,这些是 noop 但留着方便回滚 ----
+  # SGLANG_DISAGGREGATION_NIXL_BACKEND: "LIBFABRIC"
+  # NIXL_LOG_LEVEL: "DEBUG"
+  # SGLANG_DISAGGREGATION_NIXL_BACKEND_PARAMS: '{"max_rails_per_device":"16"}'
+  NNODES: "2"
+  ENABLE_EAGLE: "0"            # set "1" to flip on EAGLE speculative decoding
+
+  # Decode-specific SGLang env-vars (mirror Sharon).
+  SGLANG_ENABLE_JIT_DEEPGEMM: "1"
+  SGLANG_JIT_DEEPGEMM_COMPILE_WORKERS: "32"
+  SGLANG_DG_CACHE_DIR: "/mnt/local-data/sglang/deep_gemm"
+  SGLANG_DISAGGREGATION_HEARTBEAT_INTERVAL: "10"
+  SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT: "300"
+  SGLANG_DISAGGREGATION_WAITING_TIMEOUT: "300"
+  UCCL_IB_MAX_INFLIGHT_LOW_LATENCY: "128"
+  SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK: "128"
+
+  # ---- 真根因修复(2026-06-03,客户找到):去掉 expandable_segments ----
+  # base configmap (glm51-pd-env-efa-base) 设了 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+  # 这会让 PyTorch 用 CUDA VMM API (cuMemCreate / cuMemMap) 分 GPU memory,
+  # 产生低位 VA (0xab/0xac/0xad...)。这种 VMM 映射的 memory **EFA peermem 无法注册**
+  # —— efa_nv_peermem / dmabuf 只认传统 cudaMalloc 分的高位 VA (0x7fxx...)。
+  # 结果: fi_mr_regattr → Bad address (EFAULT) 死循环。
+  # 修复: envFrom 顺序里 phase-c-decode 在最后,这里设空字符串覆盖 base 的值。
+  PYTORCH_CUDA_ALLOC_CONF: ""
+
+  # ---- EFA dmabuf path env (留着备用,不影响 expandable_segments 修复) ----
+  FI_HMEM_CUDA_USE_GDRCOPY: "0"
+  FI_HMEM_CUDA_USE_DMABUF: "1"
+  FI_HMEM: "cuda"
+
+  # Override deepep-uccl-latest 镜像内置的 NIXL_PLUGIN_DIR=/opt/nixl-xqun3/...
+  # 镜像 build 时残留的 xqun3 fork 路径,实际走 stock nixl_cu13 plugins。
+  NIXL_PLUGIN_DIR: "/usr/local/lib/python3.12/dist-packages/nixl_cu13.libs/nixl"
+
+  args: |
+    --model-path ${MODEL_PATH}
+    --served-model-name glm51-pd
+    --enable-metrics
+    --log-level info
+    --watchdog-timeout 1200
+    --decode-log-interval 200
+    --disaggregation-mode decode
+    --disaggregation-transfer-backend ${KV_BACKEND}
+    --disaggregation-bootstrap-port ${BOOTSTRAP_PORT}
+    --disaggregation-ib-device ${UCCL_IB_HCA}
+    --host 0.0.0.0
+    --port ${DECODE_PORT}
+    --trust-remote-code
+    --tp-size 16
+    --dp-size 16
+    --nnodes ${NNODES}
+    --node-rank ${NODE_RANK}
+    --dist-init-addr ${MASTER_ADDR}:${MASTER_PORT}
+    --enable-dp-attention
+    --moe-dense-tp-size 1
+    --enable-dp-lm-head
+    --ep-dispatch-algorithm dynamic
+    --eplb-algorithm deepseek
+    --disable-shared-experts-fusion
+    --deepep-mode low_latency
+    --mem-fraction-static 0.65
+    --cuda-graph-bs 1 2 4 8 16 24 32 48 64 96 128
+    --max-running-requests 256
+    --context-length 47168
+    --moe-a2a-backend deepep
+    --prefill-round-robin-balance
+    --tokenizer-worker-num 8
+    --enable-dynamic-batch-tokenizer
+    --dynamic-batch-tokenizer-batch-size 8
+    --attention-backend nsa
+    --nsa-decode-backend flashmla_sparse
+    --page-size 64
+    --crash-dump-folder /mnt/local-data/sglang/logs
+    --tool-call-parser glm47
+    --reasoning-parser glm45
+
+  # Optional EAGLE flags. Launcher only appends these when ENABLE_EAGLE=1.
+  args_eagle_extra: |
+    --speculative-algorithm EAGLE
+    --speculative-num-steps 3
+    --speculative-eagle-topk 1
+    --speculative-num-draft-tokens 4

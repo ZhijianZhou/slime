@@ -18,9 +18,11 @@ import tempfile
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from examples.coding_agent_rl.swebench_eval import grade_swebench_eval
+from slime.agent import timeline
 from slime.agent.sandbox import AGSSandbox, Sandbox, make_sandbox
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,7 @@ SWE_AGS_NODE_DIR = os.environ.get("SWE_AGS_NODE_DIR", "/opt/node-cos")
 SWE_AGS_CC_DIR = os.environ.get("SWE_AGS_CC_DIR", "/opt/cc-cos")
 SWE_AGS_TCP_SLOW_START_AFTER_IDLE = os.environ.get("SWE_AGS_TCP_SLOW_START_AFTER_IDLE", "0").strip()
 SWE_CC_MODEL = os.environ.get("SWE_CC_MODEL", "slime-actor")
+SWE_CAGENT_DONE_POLL_SEC = max(1, int(os.environ.get("SWE_CAGENT_DONE_POLL_SEC", "15")))
 CLAUDE_CODE_ENV_DEFAULTS = {
     "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
     "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
@@ -80,6 +83,21 @@ CC_PROMPT = os.environ.get(
     "tests to verify your fix passes. Do NOT modify PROBLEM_STATEMENT.md and do "
     "NOT commit. When finished, print a one-line summary and exit.",
 )
+
+
+@dataclass(frozen=True)
+class ClaudeRunResult:
+    exit_code: int
+    trajectory_path: str
+    trajectory_jsonl: str = ""
+
+    def __int__(self) -> int:
+        return self.exit_code
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, int):
+            return self.exit_code == other
+        return super().__eq__(other)
 
 
 def _testbed_conda_activation_script() -> str:
@@ -242,7 +260,12 @@ def _boot_semaphore() -> asyncio.Semaphore:
 # Sandbox bootstrap (Node + Claude Code + agent user)
 # ---------------------------------------------------------------------------
 @asynccontextmanager
-async def boot_agent_sandbox(image: str) -> AsyncIterator[Sandbox]:
+async def boot_agent_sandbox(
+    image: str,
+    *,
+    timeline_session_id: str | None = None,
+    instance_id: str = "",
+) -> AsyncIterator[Sandbox]:
     """Boot a fresh sandbox and install the Claude Code toolchain.
 
     This is the provisioning wrapper for the work sandbox: create the sandbox
@@ -258,10 +281,51 @@ async def boot_agent_sandbox(image: str) -> AsyncIterator[Sandbox]:
         cand = make_sandbox(image)
         try:
             async with boot_sem:
+                timeline.record(
+                    timeline_session_id,
+                    "sandbox_enter_start",
+                    instance_id=instance_id,
+                    image=image,
+                    attempt=attempt + 1,
+                )
                 await cand.__aenter__()
+                sandbox_id = getattr(cand, "sandbox_id", "") or ""
+                setattr(cand, "timeline_session_id", timeline_session_id or "")
+                timeline.record(
+                    timeline_session_id,
+                    "sandbox_enter_end",
+                    instance_id=instance_id,
+                    image=image,
+                    sandbox_id=sandbox_id,
+                    attempt=attempt + 1,
+                )
                 try:
+                    timeline.record(
+                        timeline_session_id,
+                        "sandbox_toolchain_install_start",
+                        instance_id=instance_id,
+                        image=image,
+                        sandbox_id=sandbox_id,
+                        install_mode=SWE_TOOLCHAIN_INSTALL_MODE,
+                    )
                     await install_toolchain(cand)
+                    timeline.record(
+                        timeline_session_id,
+                        "sandbox_toolchain_install_end",
+                        instance_id=instance_id,
+                        image=image,
+                        sandbox_id=sandbox_id,
+                        install_mode=SWE_TOOLCHAIN_INSTALL_MODE,
+                    )
                 except BaseException:
+                    timeline.record(
+                        timeline_session_id,
+                        "sandbox_toolchain_install_error",
+                        instance_id=instance_id,
+                        image=image,
+                        sandbox_id=sandbox_id,
+                        install_mode=SWE_TOOLCHAIN_INSTALL_MODE,
+                    )
                     await cand.__aexit__(None, None, None)
                     raise
             sb = cand
@@ -437,6 +501,9 @@ async def initialize_swe_workspace(
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
     setup_swepro_assets: bool = False,
+    timeline_session_id: str | None = None,
+    instance_id: str = "",
+    phase: str = "workspace",
 ) -> bool:
     """Initialize the SWE workspace baseline before agent or reward execution.
 
@@ -444,19 +511,101 @@ async def initialize_swe_workspace(
     the task expects a buggy repository. Apply the bug-introducing patch here so
     agent rollout and eval sandboxes share the same baseline.
     """
-    await ensure_agent_user(sb, workdir)
-    if swepro:
-        if setup_swepro_assets:
-            await _setup_swepro_assets(sb, swepro)
-        await apply_before_repo_set_cmd(sb, workdir, swepro)
-    if pre_commands:
-        await apply_pre_commands(sb, workdir, pre_commands)
-    if swe_smith_bug_patch:
-        bug_applied = await _apply_diff(sb, workdir, swe_smith_bug_patch)
-        if not bug_applied:
-            logger.warning("[coding_agent_rl.initialize_swe_workspace] swe_smith_bug_patch did not apply")
-            return False
-    return True
+    sandbox_id = getattr(sb, "sandbox_id", "") or ""
+    timeline.record(
+        timeline_session_id,
+        f"{phase}_init_start",
+        instance_id=instance_id,
+        sandbox_id=sandbox_id,
+        workdir=workdir,
+    )
+    try:
+        await ensure_agent_user(sb, workdir)
+        if swepro:
+            if setup_swepro_assets:
+                timeline.record(
+                    timeline_session_id,
+                    f"{phase}_swepro_assets_start",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                )
+                await _setup_swepro_assets(sb, swepro)
+                timeline.record(
+                    timeline_session_id,
+                    f"{phase}_swepro_assets_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                )
+            if swepro.get("before_repo_set_cmd"):
+                timeline.record(
+                    timeline_session_id,
+                    f"{phase}_before_repo_set_start",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    contains_pip=_contains_pip_install(swepro.get("before_repo_set_cmd")),
+                )
+            await apply_before_repo_set_cmd(sb, workdir, swepro)
+            if swepro.get("before_repo_set_cmd"):
+                timeline.record(
+                    timeline_session_id,
+                    f"{phase}_before_repo_set_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    contains_pip=_contains_pip_install(swepro.get("before_repo_set_cmd")),
+                )
+        if pre_commands:
+            timeline.record(
+                timeline_session_id,
+                f"{phase}_pre_commands_start",
+                instance_id=instance_id,
+                sandbox_id=sandbox_id,
+                contains_pip=_contains_pip_install(pre_commands),
+            )
+            await apply_pre_commands(sb, workdir, pre_commands)
+            timeline.record(
+                timeline_session_id,
+                f"{phase}_pre_commands_end",
+                instance_id=instance_id,
+                sandbox_id=sandbox_id,
+                contains_pip=_contains_pip_install(pre_commands),
+            )
+        if swe_smith_bug_patch:
+            bug_applied = await _apply_diff(sb, workdir, swe_smith_bug_patch)
+            if not bug_applied:
+                logger.warning("[coding_agent_rl.initialize_swe_workspace] swe_smith_bug_patch did not apply")
+                timeline.record(
+                    timeline_session_id,
+                    f"{phase}_init_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    initialized=False,
+                )
+                return False
+        timeline.record(
+            timeline_session_id,
+            f"{phase}_init_end",
+            instance_id=instance_id,
+            sandbox_id=sandbox_id,
+            initialized=True,
+        )
+        return True
+    except BaseException as e:
+        timeline.record(
+            timeline_session_id,
+            f"{phase}_init_error",
+            instance_id=instance_id,
+            sandbox_id=sandbox_id,
+            error_type=type(e).__name__,
+        )
+        raise
+
+
+def _contains_pip_install(value: list[str] | str | None) -> bool:
+    if not value:
+        return False
+    body = value if isinstance(value, str) else "\n".join(str(item) for item in value)
+    normalized = body.lower()
+    return "pip install" in normalized or "pip3 install" in normalized or "python -m pip" in normalized
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +623,9 @@ async def run_claude_code(
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
     prompt: str | None = None,
-) -> int:
+    timeline_session_id: str | None = None,
+    instance_id: str = "",
+) -> ClaudeRunResult:
     """Prepare the SWE workspace, write PROBLEM_STATEMENT.md, then run CC."""
     initialized = await initialize_swe_workspace(
         sb,
@@ -482,9 +633,16 @@ async def run_claude_code(
         swepro=swepro,
         pre_commands=pre_commands,
         swe_smith_bug_patch=swe_smith_bug_patch,
+        timeline_session_id=timeline_session_id,
+        instance_id=instance_id,
+        phase="workspace",
     )
     if not initialized:
-        return 125
+        return ClaudeRunResult(
+            exit_code=125,
+            trajectory_path=f"{workdir}/claude_code_trajectory.jsonl",
+            trajectory_jsonl="",
+        )
     await sb.write_file(
         f"{workdir}/PROBLEM_STATEMENT.md",
         problem_statement or "",
@@ -508,12 +666,12 @@ async def _spawn_claude_code(
     adapter_url: str,
     prompt: str,
     time_budget_sec: int,
-) -> int:
+) -> ClaudeRunResult:
     """Spawn claude-code detached + poll a done-marker file.
 
     E2B's gateway resets HTTP/2 around 6.5 min, so we can't keep a long-lived
     foreground exec. The launcher writes the exit code into a marker file
-    and we poll it every 5s via short RPCs (which also keeps the sandbox
+    and we poll it every 15s via short RPCs (which also keeps the sandbox
     alive against idle GC)."""
     done = f"{workdir}/.cagent_done"
     launcher = f"{workdir}/.cagent_run.sh"
@@ -521,6 +679,7 @@ async def _spawn_claude_code(
 
     launcher_body = (
         "#!/bin/bash\n"
+        "set -o pipefail\n"
         f"cd {workdir}\n"
         "export HOME=/home/agent\n"
         f"{_testbed_conda_activation_script()}"
@@ -567,7 +726,7 @@ async def _spawn_claude_code(
     deadline = time.time() + time_budget_sec
     exit_code = -2  # convention: -2 = budget exceeded
     while time.time() < deadline:
-        await asyncio.sleep(5)
+        await asyncio.sleep(SWE_CAGENT_DONE_POLL_SEC)
         ec, out, _ = await sb.exec(
             f"test -f {done} && cat {done}",
             user="agent",
@@ -580,7 +739,12 @@ async def _spawn_claude_code(
             except ValueError:
                 exit_code = -1
             break
-    return exit_code
+    trajectory_jsonl = await sb.read_file(traj, user="agent")
+    return ClaudeRunResult(
+        exit_code=exit_code,
+        trajectory_path=traj,
+        trajectory_jsonl=trajectory_jsonl,
+    )
 
 
 async def git_diff(sb: Sandbox, workdir: str) -> str:
@@ -607,18 +771,56 @@ async def evaluate(
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
     swebench: dict | None = None,
+    error2task: dict | None = None,
     language: str = "",
     timeout_sec: int = 600,
+    timeline_session_id: str | None = None,
+    instance_id: str = "",
 ) -> tuple[float, bool, bool]:
+    reward, solved, applied_cleanly, _details = await evaluate_with_details(
+        image=image,
+        workdir=workdir,
+        diff_text=diff_text,
+        swepro=swepro,
+        eval_cmd=eval_cmd,
+        pre_commands=pre_commands,
+        swe_smith_bug_patch=swe_smith_bug_patch,
+        swebench=swebench,
+        error2task=error2task,
+        language=language,
+        timeout_sec=timeout_sec,
+        timeline_session_id=timeline_session_id,
+        instance_id=instance_id,
+    )
+    return reward, solved, applied_cleanly
+
+
+async def evaluate_with_details(
+    *,
+    image: str,
+    workdir: str,
+    diff_text: str,
+    swepro: dict | None = None,
+    eval_cmd: str | None = None,
+    pre_commands: list[str] | str | None = None,
+    swe_smith_bug_patch: str | None = None,
+    swebench: dict | None = None,
+    error2task: dict | None = None,
+    language: str = "",
+    timeout_sec: int = 600,
+    timeline_session_id: str | None = None,
+    instance_id: str = "",
+) -> tuple[float, bool, bool, dict]:
     """Returns (reward, solved, applied_cleanly).
 
     No-test-cheating guarantee: the eval sandbox is built from the same image
     but starts CLEAN, so only the model-produced diff affects reward."""
     if not (swepro or eval_cmd):
         logger.warning("[e2b.evaluate] no swepro/eval_cmd; reward=0")
-        return 0.0, False, True
+        return 0.0, False, True, {}
 
     async with make_sandbox(image) as ev:
+        setattr(ev, "timeline_session_id", timeline_session_id or "")
         initialized = await initialize_swe_workspace(
             ev,
             workdir=workdir,
@@ -626,18 +828,22 @@ async def evaluate(
             pre_commands=pre_commands,
             swe_smith_bug_patch=swe_smith_bug_patch,
             setup_swepro_assets=True,
+            timeline_session_id=timeline_session_id,
+            instance_id=instance_id,
+            phase="eval_workspace",
         )
         if not initialized:
-            return 0.0, False, False
+            return 0.0, False, False, {}
 
         applied = await _apply_diff(ev, workdir, diff_text)
         if not applied:
-            return 0.0, False, False
+            return 0.0, False, False, {}
 
         if swepro:
             r, s = await _run_swepro(ev, workdir, swepro, timeout_sec)
-            return r, s, True
+            return r, s, True, {}
         r, s, out, err = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec, language=language)
+        details: dict = {}
         if swebench:
             grade = grade_swebench_eval(
                 repo=str(swebench.get("repo") or ""),
@@ -650,7 +856,13 @@ async def evaluate(
             if grade is not None:
                 r = float(grade["reward"])
                 s = bool(grade["resolved"])
-        return r, s, True
+                details["swebench_grade"] = grade
+        if error2task:
+            parsed = parse_error2task_reward_marker(out, err)
+            if parsed is not None:
+                r, s, grade = parsed
+                details["error2task_grade"] = grade
+        return r, s, True, details
 
 
 async def _setup_swepro_assets(ev: Sandbox, swepro: dict) -> None:
@@ -689,6 +901,44 @@ async def _apply_diff(ev: Sandbox, workdir: str, diff_text: str) -> bool:
         if ec == 0:
             return True
     return False
+
+
+ERROR2TASK_REWARD_MARKER = "SLIME_ERROR2TASK_REWARD_JSON="
+
+
+def _float_from_mapping(mapping: dict, *keys: str) -> float:
+    for key in keys:
+        if key not in mapping:
+            continue
+        try:
+            return float(mapping[key])
+        except (TypeError, ValueError):
+            continue
+    return 0.0
+
+
+def parse_error2task_reward_marker(stdout: str, stderr: str) -> tuple[float, bool, dict] | None:
+    payload = ""
+    for line in "\n".join([stdout or "", stderr or ""]).splitlines():
+        if line.startswith(ERROR2TASK_REWARD_MARKER):
+            payload = line[len(ERROR2TASK_REWARD_MARKER) :].strip()
+    if not payload:
+        return None
+    try:
+        reward_json = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(reward_json, dict):
+        return None
+    reward = _float_from_mapping(reward_json, "overall", "test_pass_rate")
+    solved = reward >= 1.0
+    grade = {
+        "parser": "parse_error2task_reward_marker",
+        "resolved": solved,
+        "reward": reward,
+        "reward_json": reward_json,
+    }
+    return reward, solved, grade
 
 
 async def _run_swepro(ev: Sandbox, workdir: str, swepro: dict, timeout: int) -> tuple[float, bool]:

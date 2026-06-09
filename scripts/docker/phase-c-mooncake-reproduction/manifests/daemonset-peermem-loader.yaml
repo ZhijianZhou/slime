@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: peermem-loader
+  namespace: glm51-pd
+  labels:
+    app: peermem-loader
+spec:
+  selector:
+    matchLabels:
+      app: peermem-loader
+  template:
+    metadata:
+      labels:
+        app: peermem-loader
+    spec:
+      nodeSelector:
+        node.kubernetes.io/instance-type: p5en.48xlarge
+      hostPID: true
+      hostNetwork: true
+      containers:
+      - name: peermem-loader
+        image: alpine:3.19
+        command:
+        - /bin/sh
+        - -c
+        - |
+          apk add util-linux
+
+          # Check if module already loaded on host
+          if nsenter -t 1 -m -n -p -i -- lsmod | grep -q efa_nv_peermem; then
+            echo "efa_nv_peermem already loaded on host, keeping watch..."
+          else
+            echo "Loading efa_nv_peermem module on host..."
+            nsenter -t 1 -m -n -p -i -- modprobe efa_nv_peermem
+            if [ $? -eq 0 ]; then
+              echo "Successfully loaded efa_nv_peermem"
+              nsenter -t 1 -m -n -p -i -- lsmod | grep efa_nv_peermem
+              nsenter -t 1 -m -n -p -i -- dmesg | tail -20 | grep -i "EFA NV Peermem"
+            else
+              echo "Failed to load efa_nv_peermem"
+              exit 1
+            fi
+          fi
+
+          # Sleep forever to keep DaemonSet pod running
+          echo "Module management complete, entering sleep loop..."
+          while true; do sleep 3600; done
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "200m"
+            memory: "256Mi"

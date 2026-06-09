@@ -1,0 +1,40 @@
+# ConfigMap: Phase C — sglang_router PD mini-LB launch arguments.
+#
+# Mirrors sharon_pd_ref/.../05-router.yaml (mini-lb, --pd-disaggregation).
+#
+# This is a 1-pod deployment that fronts the prefill + decode StatefulSets.
+# The router does not need GPUs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm51-pd-phase-c-router
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    app.kubernetes.io/component: launch-args
+    glm51.phase: "C"
+    glm51.role: "router"
+data:
+  ROUTER_PORT: "8000"
+  BOOTSTRAP_PORT: "5555"
+
+  # PREFILL_URL / DECODE_URL come from the in-cluster Service DNS once the
+  # prefill / decode StatefulSets are running. The deployment manifest
+  # injects them via env-vars based on the headless services for the
+  # prefill / decode StatefulSets (see deployment-phase-c-router.yaml).
+  PREFILL_URL: "http://glm51-pd-prefill-0.glm51-pd-prefill.glm51-pd.svc.cluster.local:30082"
+  DECODE_URL:  "http://glm51-pd-decode-0.glm51-pd-decode.glm51-pd.svc.cluster.local:30081"
+
+  args: |
+    --pd-disaggregation
+    --mini-lb
+    --disable-health-check
+    --prefill ${PREFILL_URL} ${BOOTSTRAP_PORT}
+    --decode ${DECODE_URL}
+    --host 0.0.0.0
+    --port ${ROUTER_PORT}
+
+  # sglang-router is a separate pip package. The router pod's initContainer
+  # `pip install sglang-router` once at pod start (idempotent). It is not
+  # baked into the env-only image.
+  pip_install: "sglang-router"

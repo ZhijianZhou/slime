@@ -49,14 +49,18 @@ import base64
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import traceback
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from slime.agent.adapters import AnthropicAdapter
+from slime.agent import timeline
 from slime.agent.trajectory import TokenSegment, fan_out_sample_segments
 from slime.utils.misc import SingletonMeta
 from slime.utils.processing_utils import load_tokenizer
@@ -174,6 +178,7 @@ class RewardResult:
     reward: float
     is_solved: bool
     applied_cleanly: bool
+    details: dict[str, Any] | None = None
 
 
 def _start_session(
@@ -212,9 +217,10 @@ def _merge_samples(
     reward_result: RewardResult,
     elapsed_sec: float,
     instance_id: str,
+    claude_details: dict[str, Any] | None = None,
 ):
     if not segments:
-        return _abort_result(sample, "adapter_session_empty")
+        return _abort_result(sample, "adapter_session_empty", claude_details=claude_details)
 
     trajectory_metadata = {
         **(sample.metadata or {}),
@@ -223,6 +229,10 @@ def _merge_samples(
         "applied_cleanly": reward_result.applied_cleanly,
         "elapsed_sec": elapsed_sec,
     }
+    if reward_result.details:
+        trajectory_metadata.update(reward_result.details)
+    if claude_details:
+        trajectory_metadata.update(claude_details)
 
     # All K samples share rollout_id so the loss reducer counts this
     # trajectory once.
@@ -264,11 +274,30 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
 
     instance_id = md["instance_id"]
     session_id = _start_session(state, sample, md, sampling_params, evaluation=evaluation)
+    timeline.configure(_timeline_root_from_args(args))
+    timeline.record(session_id, "rollout_start", instance_id=instance_id, evaluation=evaluation)
+    claude_details: dict[str, Any] | None = None
+    sandbox_id = ""
     t0 = time.time()
     try:
         async with asyncio.timeout(SWE_GENERATE_GUARD_SEC):
-            async with sandbox.boot_agent_sandbox(md["image"]) as sb:
-                await sandbox.run_claude_code(
+            timeline.record(session_id, "sandbox_boot_start", instance_id=instance_id, image=md["image"])
+            async with sandbox.boot_agent_sandbox(
+                md["image"],
+                timeline_session_id=session_id,
+                instance_id=instance_id,
+            ) as sb:
+                sandbox_id = getattr(sb, "sandbox_id", "") or ""
+                setattr(sb, "timeline_session_id", session_id)
+                timeline.record(
+                    session_id,
+                    "sandbox_boot_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    image=md["image"],
+                )
+                timeline.record(session_id, "claude_run_start", instance_id=instance_id, sandbox_id=sandbox_id)
+                claude_result = await sandbox.run_claude_code(
                     sb,
                     workdir=md["workdir"],
                     session_id=session_id,
@@ -278,10 +307,35 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                     swepro=md["swepro"],
                     pre_commands=md["pre_commands"],
                     swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                    timeline_session_id=session_id,
+                    instance_id=instance_id,
                 )
+                timeline.record(
+                    session_id,
+                    "claude_run_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    claude_exit_code=claude_result.exit_code,
+                )
+                claude_details = _persist_claude_diagnostic(
+                    args=args,
+                    instance_id=instance_id,
+                    session_id=session_id,
+                    sandbox_id=sandbox_id,
+                    claude_result=claude_result,
+                )
+                timeline.record(session_id, "git_diff_start", instance_id=instance_id, sandbox_id=sandbox_id)
                 diff_text = await sandbox.git_diff(sb, md["workdir"])
+                timeline.record(
+                    session_id,
+                    "git_diff_end",
+                    instance_id=instance_id,
+                    sandbox_id=sandbox_id,
+                    diff_chars=len(diff_text),
+                )
 
-            reward, is_solved, applied_cleanly = await sandbox.evaluate(
+            timeline.record(session_id, "eval_start", instance_id=instance_id)
+            reward, is_solved, applied_cleanly, reward_details = await sandbox.evaluate_with_details(
                 image=md["image"],
                 workdir=md["workdir"],
                 diff_text=diff_text,
@@ -290,15 +344,37 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 pre_commands=md["pre_commands"],
                 swe_smith_bug_patch=md["swe_smith_bug_patch"],
                 swebench=md["swebench"],
+                error2task=md["error2task"],
                 language=md["language"],
                 timeout_sec=SWE_EVAL_TIMEOUT_SEC,
+                timeline_session_id=session_id,
+                instance_id=instance_id,
+            )
+            timeline.record(
+                session_id,
+                "eval_end",
+                instance_id=instance_id,
+                reward=float(reward),
+                is_solved=bool(is_solved),
+                applied_cleanly=bool(applied_cleanly),
             )
             reward_result = RewardResult(
                 reward=float(reward),
                 is_solved=bool(is_solved),
                 applied_cleanly=bool(applied_cleanly),
+                details=reward_details,
             )
+            timeline.record(session_id, "finish_session_start", instance_id=instance_id)
             segments = await state.adapter.finish_session(session_id)
+            timeline.record(session_id, "finish_session_end", instance_id=instance_id, segment_count=len(segments))
+            timeline.record(
+                session_id,
+                "rollout_end",
+                instance_id=instance_id,
+                reward=reward_result.reward,
+                is_solved=reward_result.is_solved,
+                applied_cleanly=reward_result.applied_cleanly,
+            )
             return _merge_samples(
                 sample=sample,
                 state=state,
@@ -306,23 +382,39 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 reward_result=reward_result,
                 elapsed_sec=time.time() - t0,
                 instance_id=instance_id,
+                claude_details=claude_details,
             )
 
     except asyncio.TimeoutError:
         _log_timeout_diagnostic(t0)
-        return _abort_result(sample, "wall_clock_timeout")
+        timeline.record(session_id, "rollout_abort", instance_id=instance_id, reason="wall_clock_timeout")
+        return _abort_result(sample, "wall_clock_timeout", claude_details=claude_details)
     except Exception as e:
+        exception_details = _exception_metadata(e, sandbox_id=sandbox_id)
+        _record_exception_in_diagnostic(claude_details, exception_details)
+        timeline.record(
+            session_id,
+            "rollout_abort",
+            instance_id=instance_id,
+            reason=f"exception:{type(e).__name__}",
+            **exception_details,
+        )
         logger.error(
             "[coding_agent_rl] %s: rollout failed: %s\n%s",
             instance_id,
             e,
             traceback.format_exc(),
         )
-        return _abort_result(sample, f"exception:{type(e).__name__}")
+        metadata = {**(claude_details or {}), **exception_details}
+        return _abort_result(sample, f"exception:{type(e).__name__}", claude_details=metadata)
     finally:
         # Close the sid before next train step's release_memory_occupation;
         # stragglers from this trajectory would otherwise race its idle assert.
-        await state.adapter.finish_session(session_id)  # idempotent
+        timeline.record(session_id, "finish_session_cleanup_start", instance_id=instance_id)
+        try:
+            await state.adapter.finish_session(session_id)  # idempotent
+        finally:
+            timeline.record(session_id, "finish_session_cleanup_end", instance_id=instance_id)
 
 
 def _log_timeout_diagnostic(t0: float) -> None:
@@ -367,6 +459,7 @@ def _metadata(sample: Sample) -> dict[str, Any]:
     rem = m.get("remote_env_info") or {}
     extra = m.get("extra_info") if isinstance(m.get("extra_info"), dict) else {}
     swebench = m.get("swebench") if isinstance(m.get("swebench"), dict) else {}
+    error2task = m.get("error2task") if isinstance(m.get("error2task"), dict) else {}
     label = sample.label if (isinstance(sample.label, str) and len(sample.label) < 256) else None
     instance_id = m.get("instance_id") or rem.get("instance_id") or label or "unknown"
     data_source = m.get("data_source") or (m.get("cc_source") or {}).get("data_source") or rem.get("data_source")
@@ -388,6 +481,7 @@ def _metadata(sample: Sample) -> dict[str, Any]:
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
         "swe_smith_bug_patch": swe_smith_bug_patch,
         "swebench": swebench_metadata_from_mapping(swebench, instance_id=instance_id),
+        "error2task": error2task,
     }
 
 
@@ -482,7 +576,110 @@ def _coerce_prompt(prompt) -> str:
     return ""
 
 
-def _abort(sample: Sample, reason: str) -> Sample:
+def _diagnostic_root_from_args(args: Any) -> Path | None:
+    path_template = getattr(args, "save_debug_rollout_data", None)
+    if not path_template:
+        return None
+    try:
+        rollout_path = Path(str(path_template).format(rollout_id="0"))
+    except Exception:
+        rollout_path = Path(str(path_template))
+    return rollout_path.parent / "claude_diagnostics"
+
+
+def _timeline_root_from_args(args: Any) -> Path | None:
+    override = os.environ.get("SWE_ROLLOUT_TIMELINE_DIR", "").strip()
+    if override:
+        return Path(override)
+    path_template = getattr(args, "save_debug_rollout_data", None)
+    if not path_template:
+        return None
+    try:
+        rollout_path = Path(str(path_template).format(rollout_id="0"))
+    except Exception:
+        rollout_path = Path(str(path_template))
+    return rollout_path.parent / "rollout_timelines"
+
+
+def _safe_diagnostic_name(value: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_.=-]+", "_", value.strip())
+    return name[:180] or secrets.token_hex(8)
+
+
+def _persist_claude_diagnostic(
+    *,
+    args: Any,
+    instance_id: str,
+    session_id: str,
+    sandbox_id: str,
+    claude_result: sandbox.ClaudeRunResult,
+) -> dict[str, Any]:
+    details: dict[str, Any] = {
+        "claude_exit_code": claude_result.exit_code,
+        "claude_trajectory_path": claude_result.trajectory_path,
+    }
+    root = _diagnostic_root_from_args(args)
+    if root is None:
+        return details
+
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{_safe_diagnostic_name(session_id)}.json"
+    payload = {
+        "instance_id": instance_id,
+        "session_id": session_id,
+        "sandbox_id": sandbox_id,
+        "claude_exit_code": claude_result.exit_code,
+        "claude_trajectory_path": claude_result.trajectory_path,
+        "claude_trajectory_jsonl": claude_result.trajectory_jsonl,
+    }
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    details["claude_diagnostic_path"] = str(path)
+    return details
+
+
+def _exception_metadata(exc: Exception, *, sandbox_id: str = "") -> dict[str, Any]:
+    request_info = getattr(exc, "request_info", None)
+    url = str(getattr(request_info, "real_url", "") or "")
+    endpoint = urlparse(url).path if url else ""
+    status = getattr(exc, "status", None)
+    message = getattr(exc, "message", None) or str(exc)
+    metadata: dict[str, Any] = {
+        "rollout_exception_type": type(exc).__name__,
+        "rollout_exception_message": str(message)[:500],
+    }
+    if sandbox_id:
+        metadata["sandbox_id"] = sandbox_id
+    if status is not None:
+        metadata["rollout_exception_status"] = int(status)
+    if url:
+        metadata["rollout_exception_url"] = url
+    if endpoint:
+        metadata["rollout_exception_endpoint"] = endpoint
+    metadata["rollout_exception_is_ags_execute_404"] = bool(status == 404 and endpoint == "/execute")
+    return metadata
+
+
+def _record_exception_in_diagnostic(
+    claude_details: dict[str, Any] | None,
+    exception_details: dict[str, Any],
+) -> None:
+    path = (claude_details or {}).get("claude_diagnostic_path")
+    if not path:
+        return
+    try:
+        diag_path = Path(path)
+        payload = json.loads(diag_path.read_text(encoding="utf-8"))
+        payload["rollout_exception"] = exception_details
+        tmp = diag_path.with_suffix(diag_path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, diag_path)
+    except Exception:
+        logger.warning("[coding_agent_rl] failed to update claude diagnostic with rollout exception", exc_info=True)
+
+
+def _abort(sample: Sample, reason: str, *, metadata: dict[str, Any] | None = None) -> Sample:
     sample.tokens = [0, 0]
     sample.response = ""
     sample.response_length = 1
@@ -490,11 +687,31 @@ def _abort(sample: Sample, reason: str) -> Sample:
     sample.rollout_log_probs = [0.0]
     sample.reward = 0.0
     sample.status = Sample.Status.ABORTED
-    sample.metadata = {**(sample.metadata or {}), "abort_reason": reason}
+    sample.metadata = {**(sample.metadata or {}), **(metadata or {}), "abort_reason": reason}
     logger.warning("[coding_agent_rl] aborted: %s", reason)
     return sample
 
 
-def _abort_result(sample: Sample, reason: str):
+def _abort_result(
+    sample: Sample,
+    reason: str,
+    *,
+    args: Any | None = None,
+    instance_id: str = "",
+    session_id: str = "",
+    claude_result: sandbox.ClaudeRunResult | None = None,
+    claude_details: dict[str, Any] | None = None,
+):
     """Return a uniform list shape for this fan-out generate function."""
-    return [_abort(sample, reason)]
+    metadata = dict(claude_details or {})
+    if claude_result is not None:
+        metadata.update(
+            _persist_claude_diagnostic(
+                args=args,
+                instance_id=instance_id or (sample.metadata or {}).get("instance_id") or sample.label or "",
+                session_id=session_id or sample.session_id or "",
+                sandbox_id="",
+                claude_result=claude_result,
+            )
+        )
+    return [_abort(sample, reason, metadata=metadata)]

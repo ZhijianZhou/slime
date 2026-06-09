@@ -1,0 +1,56 @@
+# Namespace + ServiceAccount + minimal RBAC for the glm51-pd workloads.
+#
+# The serving pods themselves don't need RBAC (they only read ConfigMaps via
+# kubelet projection). The router needs to discover prefill/decode service
+# DNS, which is handled by stock K8s DNS — no API access needed.
+#
+# We grant just enough so an ops human or a CI runner can `kubectl logs`
+# / `kubectl exec` against the pods via the SA token.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: glm51-pd
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: glm51-pd-pod-reader
+  namespace: glm51-pd
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "pods/exec", "events", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kubeflow.org"]
+    resources: ["pytorchjobs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: glm51-pd-pod-reader
+  namespace: glm51-pd
+subjects:
+  - kind: ServiceAccount
+    name: glm51-pd
+    namespace: glm51-pd
+roleRef:
+  kind: Role
+  name: glm51-pd-pod-reader
+  apiGroup: rbac.authorization.k8s.io

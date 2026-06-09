@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+
+def _metadata(sample: dict[str, Any]) -> dict[str, Any]:
+    md = sample.get("metadata") or {}
+    return md if isinstance(md, dict) else {}
+
+
+def _instance_id(sample: dict[str, Any]) -> str:
+    md = _metadata(sample)
+    return str(md.get("instance_id") or sample.get("label") or "unknown")
+
+
+def _trial_key(sample: dict[str, Any]) -> str:
+    key = sample.get("session_id") or sample.get("rollout_id")
+    if key is None:
+        md = _metadata(sample)
+        key = f"{sample.get('index')}:{sample.get('group_index')}:{md.get('segment_idx', 0)}"
+    return str(key)
+
+
+def _reward(sample: dict[str, Any]) -> float:
+    reward = sample.get("reward")
+    if isinstance(reward, dict):
+        reward = reward.get("score", reward.get("reward", 0.0))
+    try:
+        return float(reward or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_solved(sample: dict[str, Any]) -> bool:
+    md = _metadata(sample)
+    if "is_solved" in md:
+        return bool(md["is_solved"])
+    return _reward(sample) > 0.0
+
+
+def _grade(sample: dict[str, Any]) -> dict[str, Any]:
+    grade = _metadata(sample).get("swebench_grade") or {}
+    return grade if isinstance(grade, dict) else {}
+
+
+def _bucket(grade: dict[str, Any], name: str) -> dict[str, Any]:
+    tests_status = grade.get("reward_tests_status") or {}
+    bucket = tests_status.get(name) or {}
+    return bucket if isinstance(bucket, dict) else {}
+
+
+def _trial_rows(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for sample in samples:
+        grouped[(_instance_id(sample), _trial_key(sample))].append(sample)
+
+    rows = []
+    for (instance_id, trial_key), parts in grouped.items():
+        solved = any(_is_solved(part) for part in parts)
+        reward = max(_reward(part) for part in parts)
+        grade = next((_grade(part) for part in parts if _grade(part)), {})
+        first = parts[0]
+        rows.append(
+            {
+                "instance_id": instance_id,
+                "trial_key": trial_key,
+                "solved": solved,
+                "reward": reward,
+                "num_segments": len(parts),
+                "index": first.get("index"),
+                "group_index": first.get("group_index"),
+                "rollout_id": first.get("rollout_id"),
+                "session_id": first.get("session_id"),
+                "swebench_grade": grade,
+            }
+        )
+    rows.sort(key=lambda r: (r["instance_id"], str(r["index"]), str(r["group_index"]), r["trial_key"]))
+    return rows
+
+
+def _sum_bucket(rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    success_count = 0
+    failure_count = 0
+    total = 0
+    missing = 0
+    failed_tests: dict[str, list[str]] = {}
+    for row in rows:
+        bucket = _bucket(row.get("swebench_grade") or {}, name)
+        if not bucket:
+            missing += 1
+            continue
+        success_count += int(bucket.get("success_count") or len(bucket.get("success") or []))
+        failure_count += int(bucket.get("failure_count") or len(bucket.get("failure") or []))
+        total += int(bucket.get("total") or 0)
+        failures = [str(x) for x in bucket.get("failure") or []]
+        if failures:
+            failed_tests[row["instance_id"]] = failures
+    return {
+        "success_count": success_count,
+        "failure_count": failure_count,
+        "total": total,
+        "pass_ratio": success_count / total if total else 0.0,
+        "missing_grade_trials": missing,
+        "failed_tests_by_instance": failed_tests,
+    }
+
+
+def summarize_swebench_rollout(samples: list[dict[str, Any]], *, n: int) -> dict[str, Any]:
+    if n < 1:
+        raise ValueError("n must be >= 1")
+
+    by_problem: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for trial in _trial_rows(samples):
+        by_problem[trial["instance_id"]].append(trial)
+
+    per_problem = []
+    selected_trials = []
+    for instance_id in sorted(by_problem):
+        trials = by_problem[instance_id][:n]
+        selected_trials.extend(trials)
+        solved_flags = [bool(t["solved"]) for t in trials]
+        rewards = [float(t["reward"]) for t in trials]
+        per_problem.append(
+            {
+                "instance_id": instance_id,
+                "n": n,
+                "num_trials": len(trials),
+                "num_solved": sum(solved_flags),
+                "reward_mean": sum(rewards) / len(rewards) if rewards else 0.0,
+                "pass@1": float(solved_flags[0]) if solved_flags else 0.0,
+                f"pass@{n}": float(any(solved_flags)) if solved_flags else 0.0,
+                "f2p": _sum_bucket(trials, "FAIL_TO_PASS"),
+                "p2p": _sum_bucket(trials, "PASS_TO_PASS"),
+                "trials": trials,
+            }
+        )
+
+    num_problems = len(per_problem)
+    num_trials = len(selected_trials)
+    num_solved = sum(1 for row in selected_trials if row["solved"])
+    reward_sum = sum(float(row["reward"]) for row in selected_trials)
+    return {
+        "n": n,
+        "num_problems": num_problems,
+        "num_trials": num_trials,
+        "num_solved": num_solved,
+        "reward_mean": reward_sum / num_trials if num_trials else 0.0,
+        "accuracy": num_solved / num_trials if num_trials else 0.0,
+        "pass@1": sum(row["pass@1"] for row in per_problem) / num_problems if num_problems else 0.0,
+        f"pass@{n}": sum(row[f"pass@{n}"] for row in per_problem) / num_problems if num_problems else 0.0,
+        "f2p": _sum_bucket(selected_trials, "FAIL_TO_PASS"),
+        "p2p": _sum_bucket(selected_trials, "PASS_TO_PASS"),
+        "per_problem": per_problem,
+    }
+
+
+def _load_samples(path: Path) -> list[dict[str, Any]]:
+    import torch
+
+    payload = torch.load(path, weights_only=False)
+    samples = payload.get("samples", [])
+    out = []
+    for sample in samples:
+        if isinstance(sample, dict):
+            out.append(sample)
+        elif hasattr(sample, "to_dict"):
+            out.append(sample.to_dict())
+        else:
+            raise TypeError(f"unsupported sample type in {path}: {type(sample)!r}")
+    return out
+
+
+def load_samples_from_dumps(paths: list[Path]) -> list[dict[str, Any]]:
+    samples: list[dict[str, Any]] = []
+    for path in paths:
+        samples.extend(_load_samples(path))
+    return samples
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rollout-dump", action="append", type=Path, default=[])
+    parser.add_argument("--rollout-glob", type=str, default=None)
+    parser.add_argument("--n", type=int, default=1)
+    parser.add_argument("--summary-out", required=True, type=Path)
+    parser.add_argument("--per-problem-out", required=True, type=Path)
+    args = parser.parse_args()
+
+    rollout_dumps = list(args.rollout_dump)
+    if args.rollout_glob:
+        rollout_dumps.extend(Path(p) for p in sorted(glob.glob(args.rollout_glob)))
+    if not rollout_dumps:
+        parser.error("set at least one --rollout-dump or --rollout-glob")
+
+    summary = summarize_swebench_rollout(load_samples_from_dumps(rollout_dumps), n=args.n)
+    args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+    args.summary_out.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with args.per_problem_out.open("w", encoding="utf-8") as f:
+        for row in summary["per_problem"]:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(json.dumps({k: v for k, v in summary.items() if k != "per_problem"}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+

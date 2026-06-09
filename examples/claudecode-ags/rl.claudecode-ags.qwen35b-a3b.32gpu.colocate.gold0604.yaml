@@ -1,0 +1,324 @@
+apiVersion: kubeflow.org/v1
+kind: PyTorchJob
+metadata:
+  name: dexterzhou-claudecode-35b-gold0604
+  namespace: ray-system
+# =============================================================================
+# claudecode-ags x official slime coding_agent_rl
+# 4-node / 32-GPU colocate run for Qwen3.5-35B-A3B.
+#
+# This uses the Phase 0 official-schema dataset:
+#   slime_ours/examples/cc/cc_swe493.eval_le300_max.official.jsonl
+# Each sample already carries metadata.image, metadata.workdir and eval_cmd.
+# =============================================================================
+spec:
+  nprocPerNode: "8"
+  pytorchReplicaSpecs:
+    Master:
+      replicas: 1
+      restartPolicy: Never
+      template:
+        metadata:
+          labels:
+            app: cc-ags-recorder
+        spec:
+          nodeSelector:
+            node.kubernetes.io/instance-type: ml.p5en.48xlarge
+          containers:
+            - name: pytorch
+              image: 054486717055.dkr.ecr.eu-north-1.amazonaws.com/youtu-agent:slime-swe-3.0
+              imagePullPolicy: Always
+              ports:
+                - containerPort: 6379
+                  name: gcs-server
+                - containerPort: 8265
+                  name: dashboard
+                - containerPort: 10001
+                  name: client
+                - containerPort: 8000
+                  name: serve
+                - containerPort: 8080
+                  name: metrics
+                - containerPort: 9002
+                  name: recorder
+              resources:
+                requests:
+                  nvidia.com/gpu: 8
+                  vpc.amazonaws.com/efa: 16
+                limits:
+                  nvidia.com/gpu: 8
+                  vpc.amazonaws.com/efa: 16
+              env:
+                - name: NCCL_SOCKET_IFNAME
+                  value: "^docker,lo,veth"
+                - name: TORCH_NCCL_ASYNC_ERROR_HANDLING
+                  value: "1"
+                - name: LOGLEVEL
+                  value: "WARN"
+                - name: HYPERPOD_LOG_LEVEL
+                  value: "WARN"
+                - name: UVICORN_LOG_LEVEL
+                  value: "warning"
+                - name: UVICORN_ACCESS_LOG
+                  value: "false"
+                - name: FI_PROVIDER
+                  value: "efa"
+                - name: FI_EFA_USE_DEVICE_RDMA
+                  value: "1"
+                - name: NCCL_DEBUG
+                  value: "WARN"
+                - name: NCCL_LAUNCH_MODE
+                  value: "PARALLEL"
+                - name: NCCL_NET_SHARED_COMMS
+                  value: "0"
+                - name: NNODES
+                  value: "4"
+                - name: GPUS_PER_NODE
+                  value: "8"
+                - name: CC_TRAIN_SCRIPT
+                  value: "run_qwen36_35b_a3b_swe_4nodes_ags.sh"
+                - name: STAGE_MODEL_NAME
+                  value: "Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_NAME
+                  value: "Qwen3.5-35B-A3B"
+                - name: STAGE_HF_SRC
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Model/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_SRC
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Model_Megatron/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_HF_DST
+                  value: "/opt/dlami/nvme/preload/Model/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_DST
+                  value: "/opt/dlami/nvme/preload/Model_Megatron/Qwen/Qwen3.5-35B-A3B"
+                - name: HF_CHECKPOINT
+                  value: "/opt/dlami/nvme/preload/Model/Qwen/Qwen3.5-35B-A3B"
+                - name: REF_MODEL_PATH
+                  value: "/opt/dlami/nvme/preload/Model_Megatron/Qwen/Qwen3.5-35B-A3B"
+                - name: PROMPT_DATA
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime_ours/examples/cc/cc_swe493.eval_le300_max.official.jsonl"
+                - name: SANDBOX_METADATA_FILE
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime/examples/claudecode-ags/ags_sandbox_metadata.json"
+                - name: CC_PROJECT
+                  value: "cc-ags"
+                - name: CC_EXPERIMENT
+                  value: "slime-claudecode-ags-35b-gold0604-colo32"
+                - name: EXP_TAG
+                  value: "slime-claudecode-ags-35b-gold0604-colo32"
+                - name: SAVE_INTERVAL
+                  value: "10"
+                - name: WANDB_KEY
+                  value: "da5360db23b60734a69b22a9acf5fcb915cba018"
+                - name: WANDB_PROJECT
+                  value: "cc-ags"
+                - name: WANDB_GROUP
+                  value: "slime-claudecode-ags-35b-gold0604-colo32"
+                - name: NUM_ROLLOUT
+                  value: "5"
+                - name: ROLLOUT_BATCH_SIZE
+                  value: "64"
+                - name: N_SAMPLES_PER_PROMPT
+                  value: "8"
+                - name: GLOBAL_BATCH_SIZE
+                  value: "512"
+                - name: TP_SIZE
+                  value: "2"
+                - name: PP_SIZE
+                  value: "1"
+                - name: CP_SIZE
+                  value: "8"
+                - name: EP_SIZE
+                  value: "8"
+                - name: ETP_SIZE
+                  value: "1"
+                - name: ROLLOUT_NUM_GPUS
+                  value: "32"
+                - name: ROLLOUT_TP_SIZE
+                  value: "8"
+                - name: ROLLOUT_DP_SIZE
+                  value: "4"
+                - name: ROLLOUT_EP_SIZE
+                  value: "8"
+                - name: SGLANG_SERVER_CONCURRENCY
+                  value: "128"
+                - name: SWE_BOOT_CONCURRENCY
+                  value: "128"
+                - name: SLIME_AGENT_SANDBOX_BACKEND
+                  value: "ags"
+                - name: SLIME_AGENT_AGS_ENV_FILE
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/.cos_ags.conf"
+                - name: SHIM_BIND_HOST
+                  value: "0.0.0.0"
+                - name: SHIM_PORT
+                  value: "9002"
+                - name: SLIME_ADAPTER_PUBLIC_URL
+                  value: "http://k8s-raysyste-ccagsrec-d90d08e637-1588391822.eu-north-1.elb.amazonaws.com"
+                - name: SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS
+                  value: "0"
+              command: ["bash", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+
+                  echo "=== claudecode-ags 35b Master (rank ${RANK}, world ${WORLD_SIZE}) ==="
+                  echo "MASTER_ADDR: ${MASTER_ADDR}"
+                  hostname -I
+                  nvidia-smi -L
+
+                  echo 'source /etc/profile.d/efa.sh' >> /root/.bashrc
+                  echo 'source /etc/profile.d/zippy_efa.sh' >> /root/.bashrc
+                  sed -i 's|cd /cfs_turbo|cd /|' ~/.bashrc
+
+                  cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && \
+                    bash examples/claudecode-ags/run_ray_cc_ags_35b_32gpu_colocate.sh
+
+                  echo "=== Master done ==="
+              volumeMounts:
+                - name: shmem
+                  mountPath: /dev/shm
+                - name: local
+                  mountPath: /local
+                - name: inst-nvme
+                  mountPath: /ckpt-path
+                - name: nvme-preload
+                  mountPath: /opt/dlami/nvme/preload
+                - name: local-cache
+                  mountPath: /root/.cache
+                - name: fsx-storage
+                  mountPath: /mnt/fsx-c/youtu-agent/
+                  subPath: youtu-agent/
+          volumes:
+            - name: shmem
+              hostPath:
+                path: /dev/shm
+            - name: local
+              hostPath:
+                path: /mnt/k8s-disks/0
+            - name: local-cache
+              hostPath:
+                path: /opt/dlami/nvme/.cache
+            - name: inst-nvme
+              hostPath:
+                path: /opt/dlami/nvme/checkpoints/
+            - name: nvme-preload
+              hostPath:
+                path: /opt/dlami/nvme/preload
+                type: DirectoryOrCreate
+            - name: fsx-storage
+              persistentVolumeClaim:
+                claimName: fsx-claim
+    Worker:
+      replicas: 3
+      restartPolicy: Never
+      template:
+        spec:
+          nodeSelector:
+            node.kubernetes.io/instance-type: ml.p5en.48xlarge
+          containers:
+            - name: pytorch
+              image: 054486717055.dkr.ecr.eu-north-1.amazonaws.com/youtu-agent:slime-swe-3.0
+              imagePullPolicy: Always
+              resources:
+                requests:
+                  nvidia.com/gpu: 8
+                  vpc.amazonaws.com/efa: 16
+                limits:
+                  nvidia.com/gpu: 8
+                  vpc.amazonaws.com/efa: 16
+              env:
+                - name: NCCL_SOCKET_IFNAME
+                  value: "^docker,lo,veth"
+                - name: TORCH_NCCL_ASYNC_ERROR_HANDLING
+                  value: "1"
+                - name: LOGLEVEL
+                  value: "WARN"
+                - name: HYPERPOD_LOG_LEVEL
+                  value: "WARN"
+                - name: UVICORN_LOG_LEVEL
+                  value: "warning"
+                - name: UVICORN_ACCESS_LOG
+                  value: "false"
+                - name: FI_PROVIDER
+                  value: "efa"
+                - name: FI_EFA_USE_DEVICE_RDMA
+                  value: "1"
+                - name: NCCL_DEBUG
+                  value: "WARN"
+                - name: NCCL_LAUNCH_MODE
+                  value: "PARALLEL"
+                - name: NCCL_NET_SHARED_COMMS
+                  value: "0"
+                - name: NNODES
+                  value: "4"
+                - name: GPUS_PER_NODE
+                  value: "8"
+                - name: CC_TRAIN_SCRIPT
+                  value: "run_qwen36_35b_a3b_swe_4nodes_ags.sh"
+                - name: CC_PROJECT
+                  value: "cc-ags"
+                - name: CC_EXPERIMENT
+                  value: "slime-claudecode-ags-35b-gold0604-colo32"
+                - name: EXP_TAG
+                  value: "slime-claudecode-ags-35b-gold0604-colo32"
+                - name: STAGE_MODEL_NAME
+                  value: "Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_NAME
+                  value: "Qwen3.5-35B-A3B"
+                - name: STAGE_HF_SRC
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Model/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_SRC
+                  value: "/mnt/fsx-c/youtu-agent/zhijianzhou/Model_Megatron/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_HF_DST
+                  value: "/opt/dlami/nvme/preload/Model/Qwen/Qwen3.5-35B-A3B"
+                - name: STAGE_DIST_DST
+                  value: "/opt/dlami/nvme/preload/Model_Megatron/Qwen/Qwen3.5-35B-A3B"
+              command: ["bash", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+
+                  echo "=== claudecode-ags 35b Worker (rank ${RANK}, world ${WORLD_SIZE}) ==="
+                  echo "MASTER_ADDR: ${MASTER_ADDR}"
+                  hostname -I
+                  nvidia-smi -L
+
+                  echo 'source /etc/profile.d/efa.sh' >> /root/.bashrc
+                  echo 'source /etc/profile.d/zippy_efa.sh' >> /root/.bashrc
+                  sed -i 's|cd /cfs_turbo|cd /|' ~/.bashrc
+
+                  cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && \
+                    bash examples/claudecode-ags/run_ray_cc_ags_35b_32gpu_colocate.sh
+
+                  echo "=== Worker done ==="
+              volumeMounts:
+                - name: shmem
+                  mountPath: /dev/shm
+                - name: local
+                  mountPath: /local
+                - name: inst-nvme
+                  mountPath: /ckpt-path
+                - name: nvme-preload
+                  mountPath: /opt/dlami/nvme/preload
+                - name: local-cache
+                  mountPath: /root/.cache
+                - name: fsx-storage
+                  mountPath: /mnt/fsx-c/youtu-agent/
+                  subPath: youtu-agent/
+          volumes:
+            - name: shmem
+              hostPath:
+                path: /dev/shm
+            - name: local
+              hostPath:
+                path: /mnt/k8s-disks/0
+            - name: local-cache
+              hostPath:
+                path: /opt/dlami/nvme/.cache
+            - name: inst-nvme
+              hostPath:
+                path: /opt/dlami/nvme/checkpoints/
+            - name: nvme-preload
+              hostPath:
+                path: /opt/dlami/nvme/preload
+                type: DirectoryOrCreate
+            - name: fsx-storage
+              persistentVolumeClaim:
+                claimName: fsx-claim

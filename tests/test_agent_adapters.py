@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from slime.agent.adapters import anthropic, openai
-from slime.agent.adapters.common import SGLANG_URL_KEY
+from slime.agent.adapters.common import SGLANG_URL_KEY, shutdown_session_tasks
+from slime.agent import timeline
 from slime.agent.trajectory import TurnRecord
 
 
@@ -131,6 +133,42 @@ def test_anthropic_adapter_accepts_alb_health_path():
 
     assert "/health" in paths
     assert "/healthz" in paths
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+async def test_shutdown_session_tasks_ignores_tasks_owned_by_another_loop():
+    sid = "cross-loop"
+    closed: set[str] = set()
+    foreign_loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    holder: dict[str, asyncio.Task] = {}
+
+    def run_foreign_loop() -> None:
+        asyncio.set_event_loop(foreign_loop)
+        holder["task"] = foreign_loop.create_task(asyncio.sleep(60))
+        ready.set()
+        foreign_loop.run_forever()
+        pending = [task for task in asyncio.all_tasks(foreign_loop) if not task.done()]
+        for task in pending:
+            task.cancel()
+        foreign_loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        foreign_loop.close()
+
+    thread = threading.Thread(target=run_foreign_loop)
+    thread.start()
+    assert ready.wait(timeout=2)
+    foreign_task = holder["task"]
+    inflight = {sid: {foreign_task}}
+
+    try:
+        await shutdown_session_tasks(sid, closed, inflight, wait_timeout=0)
+    finally:
+        foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+        thread.join(timeout=2)
+
+    assert sid in closed
+    assert sid not in inflight
 
 
 @pytest.mark.unit
@@ -543,6 +581,60 @@ def test_anthropic_messages_endpoint_returns_non_stream_json_and_records_segment
         assert segments[0].response_ids == [581]
 
     asyncio.run(run_case())
+
+
+@pytest.mark.unit
+def test_anthropic_messages_records_adapter_and_sglang_timeline(tmp_path, monkeypatch):
+    async def run_case():
+        monkeypatch.setenv("SWE_ROLLOUT_TIMELINE", "1")
+        timeline.configure(tmp_path)
+        upstream = FakeSGLang([[(-0.58, 581)]])
+        upstream_app = web.Application()
+        upstream_app.router.add_post("/generate", upstream.handle_generate)
+        upstream_server = TestServer(upstream_app)
+        await upstream_server.start_server()
+
+        tokenizer = ToyTokenizer({(581,): "plain response"})
+        adapter = anthropic.AnthropicAdapter(
+            tokenizer=tokenizer,
+            sglang_url=str(upstream_server.make_url("")).rstrip("/"),
+        )
+        adapter.open_session("sid-anthropic-timeline", sampling_defaults={"max_new_tokens": 8})
+        client = TestClient(TestServer(adapter.app))
+        await client.start_server()
+        try:
+            resp = await client.post(
+                "/v1/messages",
+                headers={"Authorization": "Bearer sid-anthropic-timeline"},
+                json={
+                    "model": "actor",
+                    "max_tokens": 4,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "solve"}]}],
+                },
+            )
+            await resp.json()
+            await adapter.finish_session("sid-anthropic-timeline")
+        finally:
+            await client.close()
+            await upstream_server.close()
+            timeline.configure(None)
+
+    asyncio.run(run_case())
+
+    [path] = list(tmp_path.glob("*.jsonl"))
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    event_names = [event["event"] for event in events]
+    assert event_names == [
+        "adapter_request_start",
+        "sglang_generate_start",
+        "sglang_generate_end",
+        "adapter_request_end",
+    ]
+    assert events[0]["path"] == "/v1/messages"
+    assert events[1]["input_tokens"] == 2
+    assert events[2]["output_tokens"] == 1
+    assert events[3]["input_tokens"] == 2
+    assert events[3]["output_tokens"] == 1
 
 
 @pytest.mark.unit

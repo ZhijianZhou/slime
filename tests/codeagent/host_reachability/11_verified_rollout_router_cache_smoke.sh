@@ -99,6 +99,26 @@ export SWE_BASH_MAX_TIMEOUT_MS="${SWE_BASH_MAX_TIMEOUT_MS:-900000}"
 export SWE_BASH_MAX_OUTPUT_LENGTH="${SWE_BASH_MAX_OUTPUT_LENGTH:-131072}"
 export SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS="${SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS:-0}"
 
+# EFA/NCCL env. Keep this smoke aligned with the production p5e training
+# launcher so SGLang's TP workers do not silently fall back to a different
+# NCCL net path than training uses.
+export FI_PROVIDER="${FI_PROVIDER:-efa}"
+export FI_EFA_USE_DEVICE_RDMA="${FI_EFA_USE_DEVICE_RDMA:-1}"
+export FI_EFA_FORK_SAFE="${FI_EFA_FORK_SAFE:-1}"
+export FI_EFA_ENABLE_SHM_TRANSFER="${FI_EFA_ENABLE_SHM_TRANSFER:-1}"
+export FI_EFA_DEF_AV_SIZE="${FI_EFA_DEF_AV_SIZE:-8192}"
+export MOONCAKE_PROTOCOL="${MOONCAKE_PROTOCOL:-efa}"
+export NCCL_NET_PLUGIN="${NCCL_NET_PLUGIN:-ofi}"
+export NCCL_TUNER_PLUGIN="${NCCL_TUNER_PLUGIN:-ofi}"
+export NCCL_AVOID_RECORD_STREAMS="${NCCL_AVOID_RECORD_STREAMS:-1}"
+export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-^docker,lo,veth}"
+export NCCL_NET_GDR_LEVEL="${NCCL_NET_GDR_LEVEL:-PHB}"
+export NCCL_DEBUG="${NCCL_DEBUG:-INFO}"
+export NCCL_DEBUG_SUBSYS="${NCCL_DEBUG_SUBSYS:-INIT,NET}"
+export TORCH_NCCL_ASYNC_ERROR_HANDLING="${TORCH_NCCL_ASYNC_ERROR_HANDLING:-1}"
+export TORCH_NCCL_DUMP_ON_TIMEOUT="${TORCH_NCCL_DUMP_ON_TIMEOUT:-1}"
+export LD_LIBRARY_PATH="${EFA_LD_LIBRARY_PATH:-/opt/amazon/openmpi/lib:/opt/nccl/build/lib:/opt/amazon/efa/lib:/opt/amazon/ofi-nccl/lib/x86_64-linux-gnu:/usr/local/cuda/lib64:/usr/local/lib}:${LD_LIBRARY_PATH:-}"
+
 MASTER_ADDR="${MASTER_ADDR:-$(hostname -I | awk '{print $1}')}"
 MASTER_PORT="${MASTER_PORT:-6379}"
 RAY_DASHBOARD_PORT="${RAY_DASHBOARD_PORT:-8265}"
@@ -130,6 +150,7 @@ echo "N_SAMPLES_PER_PROMPT=${N_SAMPLES_PER_PROMPT}"
 echo "RESTART_RAY=${RESTART_RAY}"
 echo "RUN_ROOT=${RUN_ROOT}"
 echo "SGLang prefix/radix cache: default enabled (no cache-disabling flags are passed)"
+echo "NCCL_NET_PLUGIN=${NCCL_NET_PLUGIN} FI_PROVIDER=${FI_PROVIDER} NCCL_SOCKET_IFNAME=${NCCL_SOCKET_IFNAME}"
 
 if ss -ltn "sport = :${SHIM_PORT}" | awk 'NR > 1 {found=1} END {exit found ? 0 : 1}'; then
   echo "ERROR: SHIM_PORT=${SHIM_PORT} is already in use; stop the existing adapter before running this live smoke." >&2
@@ -207,6 +228,25 @@ keys = (
     "SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS",
     "SWE_CLAUDE_EXTRA_ARGS",
     "SWE_CC_PROMPT",
+    "LD_LIBRARY_PATH",
+    "FI_PROVIDER",
+    "FI_EFA_USE_DEVICE_RDMA",
+    "FI_EFA_FORK_SAFE",
+    "FI_EFA_ENABLE_SHM_TRANSFER",
+    "FI_EFA_DEF_AV_SIZE",
+    "MOONCAKE_PROTOCOL",
+    "NCCL_NET_PLUGIN",
+    "NCCL_TUNER_PLUGIN",
+    "NCCL_AVOID_RECORD_STREAMS",
+    "NCCL_SOCKET_IFNAME",
+    "NCCL_NET_GDR_LEVEL",
+    "NCCL_DEBUG",
+    "NCCL_DEBUG_SUBSYS",
+    "NCCL_LAUNCH_MODE",
+    "NCCL_NET_SHARED_COMMS",
+    "NCCL_NVLS_ENABLE",
+    "TORCH_NCCL_ASYNC_ERROR_HANDLING",
+    "TORCH_NCCL_DUMP_ON_TIMEOUT",
     "MASTER_ADDR",
     "MASTER_PORT",
     "no_proxy",

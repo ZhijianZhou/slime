@@ -1,0 +1,73 @@
+# ConfigMap: shared EFA / NCCL bootstrap env-vars (BASE).
+#
+# This is the FOUNDATION env layer required by ANY EFA workload on this
+# cluster:
+#   - NCCL pure self-tests (W1.1)        envFrom: [ -base ]
+#   - SGLang Phase A baseline (a2a=none) envFrom: [ -base ]
+#   - SGLang Phase B  (UCCL-EP a2a)      envFrom: [ -base, -uccl-coexist ]
+#   - SGLang Phase C  prefill / decode    envFrom: [ -base, -uccl-coexist ]
+#   - UCCL self-tests (W1.2 / W1.3)       envFrom: [ -base, -uccl-coexist ]
+#
+# What's IN here:
+#   * libfabric/EFA bootstrap (FI_PROVIDER, RDMA, fork-safe)
+#   * NCCL plugin + interface bootstrap (NET_PLUGIN absolute path,
+#     SOCKET_IFNAME, IB_GID_INDEX) — these are *required* for NCCL to find
+#     EFA at all; they do NOT bias NCCL's auto-tuner.
+#   * UCCL bootstrap (SOCKET_IFNAME, IB_GID_INDEX) — same idea.
+#   * Generic Python / SGLang knobs that are workload-agnostic.
+#
+# What's NOT in here (moved to -uccl-coexist):
+#   * NCCL_PROTO / NCCL_ALGO / NCCL_MAX_NCHANNELS / NETS_PER_GPU
+#     These four kill NCCL's auto-tuner and are only needed when UCCL-EP
+#     runs *concurrently* with NCCL on the same fabric (Phases B/C).
+#
+# History:
+#   First W1.1 run polluted with all four UCCL-coexist envs forced
+#   NCCL_PROTO=simple + Ring algorithm, dropping busbw from ~488 (wan
+#   archive baseline) to 370 GB/s on 16 GiB all_reduce — a ~24% loss.
+#   See task 174b1bb5-d6a8-47fb-bbef-a9dc6bfda309 comments for full diag.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm51-pd-env-efa-base
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    app.kubernetes.io/component: env
+data:
+  # --- EFA / libfabric bootstrap ---
+  FI_PROVIDER: "efa"
+  FI_EFA_USE_DEVICE_RDMA: "1"
+  FI_EFA_FORK_SAFE: "1"
+
+  # --- NCCL bootstrap (plugin + interface, NOT auto-tuner overrides) ---
+  # NCCL_NET_PLUGIN: friendly name "AWS Libfabric" requires aws-ofi-nccl
+  # >=1.13 + matching NCCL self-registration; the absolute path is robust
+  # across versions. (W1.1 first run validated this path loads correctly.)
+  NCCL_NET_PLUGIN: "/opt/amazon/ofi-nccl/lib/libnccl-net-ofi.so"
+  NCCL_IB_GID_INDEX: "0"
+  NCCL_SOCKET_IFNAME: "^docker,lo,veth_def_agent"
+
+  # --- UCCL bootstrap (only consumed by UCCL — no effect on NCCL self-test) ---
+  UCCL_IB_GID_INDEX: "0"
+  UCCL_SOCKET_IFNAME: "^docker,lo,veth_def_agent"
+  # UCCL_IB_HCA is set by each pod's init shell via `fi_info -p efa`.
+
+  # --- nixl (PD KV-cache transfer) ---
+  SGLANG_DISAGGREGATION_NIXL_BACKEND: "LIBFABRIC"
+
+  # --- SGLang generic ---
+  SGLANG_SET_CPU_AFFINITY: "1"
+  OMP_NUM_THREADS: "16"
+  # NOTE: PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True was REMOVED 2026-06-03.
+  # 起源: 从 UCCL Megatron training bench config 抄过来 (plan.md:223), 训练负载用 — 减少
+  # optimizer state 频繁 alloc/free 的碎片化。但 SGLang serving 走 PagedAttention 自管 KV pool,
+  # 没有碎片化问题,这个 env 在 serving 上没意义,反而引发 bug:
+  # PyTorch VMM API (cuMemCreate/cuMemMap) 分的 GPU memory 用低位 VA (0xab/0xac/0xad...),
+  # EFA peermem/dmabuf 只认 cudaMalloc 的高位 VA (0x7fxx...),fi_mr_regattr 直接 EFAULT。
+  # 客户原 launch.env 也没设这个,Sharon 671B 2P2D 也没设,g7e Mooncake 也没设。
+  # 我们前期机械抄上游 training config 的失误。详见 EXPANDABLE_SEGMENTS_TRACE.md。
+  PYTHONUNBUFFERED: "1"
+
+  # --- LD_LIBRARY_PATH prepend so our aws-ofi-nccl wins over base-image stubs ---
+  LD_LIBRARY_PATH_PREPEND: "/opt/amazon/ofi-nccl/lib"

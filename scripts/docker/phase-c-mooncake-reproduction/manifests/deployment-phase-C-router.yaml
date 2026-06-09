@@ -1,0 +1,92 @@
+# Phase C — sglang_router PD mini-LB.
+#
+# 1 pod Deployment (no GPUs needed) fronting prefill (port 30082) + decode
+# (port 30081) StatefulSets. Exposes /v1/* and /generate at port 8000 via
+# `glm51-pd-router` ClusterIP service.
+#
+# The base image (`glm51-pd:deepep-uccl-mooncake-latest`) does not pre-install
+# `sglang-router` — pip install at pod start (idempotent, ~1-2 min wheel pull).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: glm51-pd-router
+  namespace: glm51-pd
+  labels:
+    app: glm51-pd-router
+    glm51.phase: "C"
+    glm51.role: "router"
+spec:
+  type: ClusterIP
+  selector:
+    app: glm51-pd-router
+    glm51.phase: "C"
+    glm51.role: "router"
+  ports:
+    - { name: http, port: 8000, targetPort: 8000, protocol: TCP }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: glm51-pd-router
+  namespace: glm51-pd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: glm51-pd-router
+      glm51.phase: "C"
+      glm51.role: "router"
+  template:
+    metadata:
+      labels:
+        app: glm51-pd-router
+        glm51.phase: "C"
+        glm51.role: "router"
+    spec:
+      serviceAccountName: glm51-pd
+      restartPolicy: Always
+      # Tolerate GPU taint (router can land on a p5en if non-GPU nodes lack
+      # capacity). It does NOT request GPUs, just CPU/mem.
+      tolerations:
+        - { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule }
+      containers:
+        - name: router
+          image: 559050239029.dkr.ecr.us-east-2.amazonaws.com/glm51-pd:deepep-uccl-mooncake-latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: glm51-pd-phase-c-router }
+          ports:
+            - { name: http, containerPort: 8000 }
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          # Health probes intentionally omitted while pip install runs at boot.
+          # The router has --disable-health-check (it does NOT poll prefill /
+          # decode; bench job polls router /health directly).
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -eu
+              echo "=== [router] Installing sglang-router ==="
+              pip install --quiet sglang-router 2>&1 | tail -3
+              echo "=== [router] Starting PD mini-LB ==="
+              echo "  PREFILL_URL=${PREFILL_URL}"
+              echo "  DECODE_URL=${DECODE_URL}"
+              echo "  BOOTSTRAP_PORT=${BOOTSTRAP_PORT}"
+              ARGS=$(envsubst < /etc/sglang-args/args | tr '\n' ' ')
+              echo "[router] >>> python3 -m sglang_router.launch_router ${ARGS}"
+              exec python3 -m sglang_router.launch_router ${ARGS}
+          volumeMounts:
+            - { name: launch-args, mountPath: /etc/sglang-args }
+      volumes:
+        - name: launch-args
+          configMap:
+            name: glm51-pd-phase-c-router
+            items:
+              - { key: args, path: args }
+            defaultMode: 0444

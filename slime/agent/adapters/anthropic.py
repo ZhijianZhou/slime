@@ -23,6 +23,7 @@ from typing import Any
 
 from aiohttp import web
 
+from slime.agent import timeline
 from slime.agent.adapters.common import ADAPTER_KEY, REASONING_PARSER_KEY, TOKENIZER_KEY, TOOL_PARSER_KEY
 from slime.agent.adapters.common import AdapterChain as Chain
 from slime.agent.adapters.common import (
@@ -513,6 +514,13 @@ def _maybe_log_debug_request(body: dict, request: web.Request, sid: str) -> None
 async def _handle_request(request: web.Request) -> web.StreamResponse:
     body = await request.json()
     sid = _request_session_id(request)
+    timeline.record(
+        sid,
+        "adapter_request_start",
+        adapter="anthropic",
+        path=request.path,
+        stream=bool(body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", "")),
+    )
     _maybe_log_debug_request(body, request, sid)
     adapter = request.app[ADAPTER_KEY]
     if sid in adapter.closed:  # session drained; refuse stragglers
@@ -521,6 +529,9 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
     s = adapter.store.setdefault(sid, Session())
     task = asyncio.current_task()
     adapter.inflight.setdefault(sid, set()).add(task)
+    in_tok = None
+    out_tok = None
+    error_type = None
     try:
         async with s.lock:  # same sid -> serialized
             target, is_sub, kind = _select_chain(s, body)
@@ -534,7 +545,19 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
         if body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", ""):
             return await _stream_response(request, blocks, stop, in_tok, out_tok)
         return web.json_response(_message_response(body, blocks, stop, in_tok, out_tok))
+    except Exception as e:
+        error_type = type(e).__name__
+        raise
     finally:
+        timeline.record(
+            sid,
+            "adapter_request_end",
+            adapter="anthropic",
+            path=request.path,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            error_type=error_type,
+        )
         adapter.inflight.get(sid, set()).discard(task)
 
 

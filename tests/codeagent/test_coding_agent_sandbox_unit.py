@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from examples.coding_agent_rl import sandbox as sandbox_mod
@@ -7,9 +9,11 @@ from examples.coding_agent_rl.sandbox import (
     _spawn_claude_code,
     _testbed_conda_activation_script,
     evaluate,
+    evaluate_with_details,
     initialize_swe_workspace,
     run_claude_code,
 )
+from slime.agent import timeline
 
 
 def test_eval_cmd_activates_testbed_conda_before_pytest():
@@ -98,6 +102,10 @@ class FakeSandbox:
             return 0, "0", ""
         return 0, "", ""
 
+    async def read_file(self, path, user=None):
+        body, _user = self.files.get(path, ("", user))
+        return body
+
     async def __aenter__(self):
         return self
 
@@ -116,7 +124,7 @@ async def test_spawn_claude_code_exports_sandbox_stability_env(monkeypatch):
     monkeypatch.setenv("SWE_MAX_THINKING_TOKENS", "4096")
 
     sb = FakeSandbox()
-    exit_code = await _spawn_claude_code(
+    result = await _spawn_claude_code(
         sb,
         workdir="/testbed",
         session_id="session-1",
@@ -125,7 +133,7 @@ async def test_spawn_claude_code_exports_sandbox_stability_env(monkeypatch):
         time_budget_sec=60,
     )
 
-    assert exit_code == 0
+    assert result.exit_code == 0
     runuser_call = next(call for call in sb.exec_calls if "runuser -u agent" in call["cmd"])
     env = runuser_call["env"]
     assert env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] == "1"
@@ -139,6 +147,80 @@ async def test_spawn_claude_code_exports_sandbox_stability_env(monkeypatch):
     assert env["MAX_THINKING_TOKENS"] == "4096"
     assert "CLAUDE_CODE_SKIP_PROMPT_HISTORY" in runuser_call["cmd"]
     assert "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS" in runuser_call["cmd"]
+
+
+@pytest.mark.anyio
+async def test_spawn_claude_code_polls_done_marker_every_15s(monkeypatch):
+    sleeps = []
+
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(sandbox_mod.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(sandbox_mod, "SWE_CAGENT_DONE_POLL_SEC", 15)
+
+    sb = FakeSandbox()
+    result = await _spawn_claude_code(
+        sb,
+        workdir="/testbed",
+        session_id="session-1",
+        adapter_url="http://adapter",
+        prompt="fix it",
+        time_budget_sec=60,
+    )
+
+    assert result.exit_code == 0
+    assert sleeps == [15]
+
+
+@pytest.mark.anyio
+async def test_spawn_claude_code_returns_trajectory_without_logging(monkeypatch):
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(sandbox_mod.asyncio, "sleep", no_sleep)
+
+    sb = FakeSandbox()
+    sb.files["/testbed/claude_code_trajectory.jsonl"] = ('{"type":"result","subtype":"error"}\n', "agent")
+
+    result = await _spawn_claude_code(
+        sb,
+        workdir="/testbed",
+        session_id="session-1",
+        adapter_url="http://adapter",
+        prompt="fix it",
+        time_budget_sec=60,
+    )
+
+    assert result.exit_code == 0
+    assert result.trajectory_path == "/testbed/claude_code_trajectory.jsonl"
+    assert result.trajectory_jsonl == '{"type":"result","subtype":"error"}\n'
+
+
+@pytest.mark.anyio
+async def test_initialize_swe_workspace_records_pip_pre_commands_timeline(tmp_path, monkeypatch):
+    monkeypatch.setenv("SWE_ROLLOUT_TIMELINE", "1")
+    timeline.configure(tmp_path)
+    try:
+        sb = FakeSandbox()
+        initialized = await initialize_swe_workspace(
+            sb,
+            workdir="/testbed",
+            pre_commands="python -m pip install -e .",
+            timeline_session_id="session-1",
+            instance_id="django__django-1",
+        )
+
+        assert initialized is True
+        [path] = list(tmp_path.glob("*.jsonl"))
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        by_name = {event["event"]: event for event in events}
+        assert "workspace_init_start" in by_name
+        assert by_name["workspace_pre_commands_start"]["contains_pip"] is True
+        assert by_name["workspace_pre_commands_end"]["contains_pip"] is True
+        assert by_name["workspace_init_end"]["initialized"] is True
+    finally:
+        timeline.configure(None)
 
 
 @pytest.mark.anyio
@@ -257,6 +339,100 @@ async def test_evaluate_uses_swebench_parser_for_target_tests_when_metadata_pres
     assert applied is True
     assert solved is True
     assert reward == 1.0
+
+
+@pytest.mark.anyio
+async def test_evaluate_with_details_exposes_swebench_grade(monkeypatch):
+    class ParserSandbox(FakeSandbox):
+        async def exec(self, cmd, user=None, env=None, timeout=None, check=None):
+            self.exec_calls.append(
+                {
+                    "cmd": cmd,
+                    "user": user,
+                    "env": dict(env or {}),
+                    "timeout": timeout,
+                    "check": check,
+                }
+            )
+            if f"bash {sandbox_mod._EVAL}" in cmd:
+                return 1, "test_issue_11617 ok\ntest_point3D ok\n", ""
+            return 0, "", ""
+
+    sb = ParserSandbox()
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    reward, solved, applied, details = await evaluate_with_details(
+        image="image",
+        workdir="/testbed",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="bin/test -C --verbose sympy/geometry/tests/test_point.py",
+        swebench={
+            "repo": "sympy/sympy",
+            "instance_id": "sympy__sympy-11618",
+            "fail_to_pass": ["test_issue_11617"],
+            "pass_to_pass": ["test_point3D"],
+        },
+    )
+
+    assert applied is True
+    assert solved is True
+    assert reward == 1.0
+    assert details["swebench_grade"]["reward_tests_status"]["FAIL_TO_PASS"]["success"] == ["test_issue_11617"]
+    assert details["swebench_grade"]["reward_tests_status"]["PASS_TO_PASS"]["success"] == ["test_point3D"]
+
+
+def test_parse_error2task_reward_marker_uses_last_reward_json():
+    stdout = (
+        'SLIME_ERROR2TASK_REWARD_JSON={"overall": 0.25, "test_pass_rate": 0.25}\n'
+        'noise\n'
+        'SLIME_ERROR2TASK_REWARD_JSON={"overall": 0.5, "test_pass_rate": 0.5, "passed": 3}\n'
+    )
+
+    reward, solved, grade = sandbox_mod.parse_error2task_reward_marker(stdout, "")
+
+    assert reward == 0.5
+    assert solved is False
+    assert grade["reward"] == 0.5
+    assert grade["reward_json"]["passed"] == 3
+
+
+@pytest.mark.anyio
+async def test_evaluate_with_details_uses_error2task_reward_marker(monkeypatch):
+    class Error2TaskSandbox(FakeSandbox):
+        async def exec(self, cmd, user=None, env=None, timeout=None, check=None):
+            self.exec_calls.append(
+                {
+                    "cmd": cmd,
+                    "user": user,
+                    "env": dict(env or {}),
+                    "timeout": timeout,
+                    "check": check,
+                }
+            )
+            if f"bash {sandbox_mod._EVAL}" in cmd:
+                return (
+                    1,
+                    'SLIME_ERROR2TASK_REWARD_JSON={"overall": 0.5, "test_pass_rate": 0.5, "passed": 3}\n',
+                    "",
+                )
+            return 0, "", ""
+
+    sb = Error2TaskSandbox()
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    reward, solved, applied, details = await evaluate_with_details(
+        image="image",
+        workdir="/workspace",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="pytest",
+        error2task={"reward_backend": "error2task"},
+    )
+
+    assert applied is True
+    assert solved is False
+    assert reward == 0.5
+    assert details["error2task_grade"]["reward"] == 0.5
+    assert details["error2task_grade"]["reward_json"]["passed"] == 3
 
 
 @pytest.mark.anyio

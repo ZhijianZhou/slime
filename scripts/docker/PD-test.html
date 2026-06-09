@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>GLM-5.1-FP8 PD on 8× p5e (sa-east-1) — V2 4 拓扑 sweep 报告</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 0; padding: 24px; max-width: 1280px; background: #fafafa; color: #222; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  h2 { font-size: 20px; margin-top: 32px; border-bottom: 2px solid #333; padding-bottom: 4px; }
+  h3 { font-size: 16px; margin-top: 22px; color: #444; }
+  .subtitle { color: #777; margin-bottom: 22px; font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 18px 0; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 14px;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+  .card .label { font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 0.05em; }
+  .card .value { font-size: 26px; font-weight: 700; margin: 4px 0; color: #2563eb; }
+  .card .detail { font-size: 12px; color: #555; }
+  table { border-collapse: collapse; width: 100%; background: #fff; font-size: 13px;
+          margin: 8px 0 24px 0; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: right; }
+  th { background: #f3f4f6; font-weight: 600; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {
+       text-align: left; background: #f9fafb; }
+  td.dash { color: #aaa; }
+  td.bestcol { background: #e0f2fe; font-weight: 600; }
+  .yaml-block { background: #1e293b; color: #f1f5f9; padding: 14px; border-radius: 8px;
+                font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: 12px;
+                overflow-x: auto; line-height: 1.45; }
+  .chart-wrap { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 14px;
+                margin: 12px 0; height: 280px; position: relative; }
+  .summary-box { background: #fff; border-left: 4px solid #2563eb; padding: 14px 18px;
+                 margin: 14px 0; border-radius: 4px; line-height: 1.6; }
+  .appendix-box { background: #fffbeb; border-left: 4px solid #d97706; padding: 12px 16px;
+                  margin: 8px 0; font-size: 13px; line-height: 1.55; border-radius: 4px; }
+  .meta-table th:first-child { width: 200px; }
+  .twoline-cell .total { font-weight: 600; }
+  .twoline-cell .per-gpu { display: block; font-size: 11px; color: #666; }
+  ul.simple { padding-left: 22px; line-height: 1.65; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px;
+          font-size: 11px; font-weight: 600; background: #e0e7ff; color: #3730a3;
+          margin-left: 6px; }
+  .footnote { font-size: 11px; color: #888; margin-top: 4px; }
+  @media (max-width: 900px) { .cards { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>GLM-5.1-FP8 PD on 8× p5e (sa-east-1) — V2 4 拓扑 sweep 报告</h1>
+<p class="subtitle">
+  V2 配置: <code>TP=8 PP=2 EP=8 + dp-attention</code> · DeepEP low_latency(NVLink intranode) ·
+  Bench grid: BSZ {1,4,16,32,64} × CTX {32k,64k,128k} · output_len=256 ·
+  数据生成 2026-06-03
+</p>
+
+<h2>Executive Summary</h2>
+<div class="summary-box">
+  在 sa-east-1 8× p5e.48xlarge 集群上,通过 <strong>V2 配置</strong>(<code>TP=8 PP=2 EP=8 + dp-attention</code>,把 DeepEP a2a 完全塞回节点内 NVLink,只在 PP boundary 跨节点传 hidden state),GLM-5.1-FP8 PD 解码路径相对 sa-east-1 单引擎 FP8-16 baseline(Phase A,16 GPU)
+  取得 <strong>8.7× TPOT 改善</strong>(BSZ=64 CTX=32k 在 V2 1P:3D (64 GPU) 上 TPOT 由 323.36ms 降至 37.09ms),系统 total throughput 峰值 <strong>832.5 tok/s</strong>(在 V2 3P:1D (64 GPU) BSZ=64 CTX=32k)。
+  <strong>推荐拓扑选择 (按业务场景)</strong>: 通用稳态 <strong>1P:1D V2 (32 GPU)</strong>;高吞吐 <strong>2P:2D V2 (64 GPU)</strong>;低 TPOT 优先 <strong>1P:3D V2 (64 GPU)</strong>;prefill-heavy 长 prompt <strong>3P:1D V2 (64 GPU)</strong>。
+  V3 优化探索 8 候选 NEGATIVE,V2 即 sa-east-1 p5e 当前最优。
+</div>
+
+<h2>关键卡片</h2>
+<div class="cards">
+  <div class="card">
+    <div class="label">最佳 TPOT 改善</div>
+    <div class="value">8.72×</div>
+    <div class="detail">V2 1P:3D (64 GPU)<br>BSZ=64 CTX=32k<br>323.36 → 37.09 ms</div>
+  </div>
+  <div class="card">
+    <div class="label">最大 Total Throughput</div>
+    <div class="value">832</div>
+    <div class="detail">tok/s · V2 3P:1D (64 GPU)<br>BSZ=64 CTX=32k<br>per-GPU = 13.01 tok/s</div>
+  </div>
+  <div class="card">
+    <div class="label">最佳 per-GPU 效率</div>
+    <div class="value">2.49×</div>
+    <div class="detail">V2 3P:1D (64 GPU)<br>BSZ=64 CTX=32k<br>5.22 → 13.01 tok/s/GPU</div>
+  </div>
+  <div class="card">
+    <div class="label">最大 TTFT 改善</div>
+    <div class="value">24.19×</div>
+    <div class="detail">V2 3P:1D (64 GPU)<br>BSZ=64 CTX=32k<br>55358 → 2289 ms</div>
+  </div>
+</div>
+<p class="footnote">
+  * baseline = Phase A FP8-16 (sa-east-1 单引擎 16 GPU, no PD, no dp-attention)。仅 4 个 align case (BSZ {1,4,16,64} × CTX 32k) 在 baseline 与 V2 sweep grid 都存在,其余 cell baseline 显示 "—"。
+</p>
+
+<h2>配置矩阵</h2>
+<table class="meta-table">
+  <thead><tr><th>配置</th><th>Prefill</th><th>Decode</th><th>总 GPU</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>Phase A FP8-16 baseline</td><td>—</td><td>—</td><td>16</td><td>sa-east-1 单引擎 standalone serving (no PD)</td></tr>
+    <tr><td>V2 1P:1D</td><td>16 (TP=8 PP=2)</td><td>16 (TP=8 PP=2 EP=8)</td><td>32</td><td>4 节点 · PD-disaggregated</td></tr>
+    <tr><td>V2 2P:2D</td><td>32 (2×16)</td><td>32 (2×16)</td><td>64</td><td>8 节点 · 双 P 双 D</td></tr>
+    <tr><td>V2 1P:3D</td><td>16 (1×16)</td><td>48 (3×16)</td><td>64</td><td>8 节点 · decode-heavy</td></tr>
+    <tr><td>V2 3P:1D</td><td>48 (3×16)</td><td>16 (1×16)</td><td>64</td><td>8 节点 · prefill-heavy</td></tr>
+  </tbody>
+</table>
+
+<h2>TPOT 主表 (mean ms — 越小越好)</h2>
+<table>
+  <thead>
+    <tr>
+      <th>sweep</th><th>BSZ × CTX</th>
+      <th>Phase A FP8-16 (16 GPU)</th><th>V2 1P:1D (32 GPU)</th><th>V2 2P:2D (64 GPU)</th><th>V2 1P:3D (64 GPU)</th><th>V2 3P:1D (64 GPU)</th>
+    </tr>
+  </thead>
+  <tbody>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 32k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>44.44</td>
+      
+        <td>40.14</td>
+      
+        <td>37.97</td>
+      
+        <td>46.52</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 32k</td>
+      
+        <td>323.36</td>
+      
+        <td>42.33</td>
+      
+        <td>42.00</td>
+      
+        <td>37.09</td>
+      
+        <td>49.08</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>39.32</td>
+      
+        <td>38.27</td>
+      
+        <td>34.86</td>
+      
+        <td>44.39</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>39.27</td>
+      
+        <td>38.96</td>
+      
+        <td>35.23</td>
+      
+        <td>46.94</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>37.89</td>
+      
+        <td>37.31</td>
+      
+        <td>33.57</td>
+      
+        <td>43.83</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>37.66</td>
+      
+        <td>37.17</td>
+      
+        <td>33.94</td>
+      
+        <td>43.13</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>1 × 32k</td>
+      
+        <td>32.97</td>
+      
+        <td>29.47</td>
+      
+        <td>29.42</td>
+      
+        <td>29.46</td>
+      
+        <td>29.40</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>4 × 32k</td>
+      
+        <td>61.16</td>
+      
+        <td>34.03</td>
+      
+        <td>31.91</td>
+      
+        <td>31.74</td>
+      
+        <td>33.56</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>16 × 32k</td>
+      
+        <td>195.89</td>
+      
+        <td>39.57</td>
+      
+        <td>36.54</td>
+      
+        <td>35.67</td>
+      
+        <td>39.88</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>64 × 32k</td>
+      
+        <td>323.36</td>
+      
+        <td>42.33</td>
+      
+        <td>42.00</td>
+      
+        <td>37.09</td>
+      
+        <td>49.08</td>
+      
+    </tr>
+    
+  </tbody>
+</table>
+
+<h2>TTFT 主表 (mean ms — 越小越好)</h2>
+<table>
+  <thead>
+    <tr>
+      <th>sweep</th><th>BSZ × CTX</th>
+      <th>Phase A FP8-16 (16 GPU)</th><th>V2 1P:1D (32 GPU)</th><th>V2 2P:2D (64 GPU)</th><th>V2 1P:3D (64 GPU)</th><th>V2 3P:1D (64 GPU)</th>
+    </tr>
+  </thead>
+  <tbody>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 32k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>4283</td>
+      
+        <td>5155</td>
+      
+        <td>5417</td>
+      
+        <td>5469</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 32k</td>
+      
+        <td>55358</td>
+      
+        <td>12289</td>
+      
+        <td>4444</td>
+      
+        <td>12887</td>
+      
+        <td>2289</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>12944</td>
+      
+        <td>6009</td>
+      
+        <td>13345</td>
+      
+        <td>2695</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>29547</td>
+      
+        <td>13893</td>
+      
+        <td>29612</td>
+      
+        <td>6564</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>31850</td>
+      
+        <td>14605</td>
+      
+        <td>32027</td>
+      
+        <td>7708</td>
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        <td>69487</td>
+      
+        <td>33547</td>
+      
+        <td>69920</td>
+      
+        <td>19996</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>1 × 32k</td>
+      
+        <td>560</td>
+      
+        <td>497</td>
+      
+        <td>554</td>
+      
+        <td>499</td>
+      
+        <td>495</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>4 × 32k</td>
+      
+        <td>1471</td>
+      
+        <td>821</td>
+      
+        <td>717</td>
+      
+        <td>791</td>
+      
+        <td>810</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>16 × 32k</td>
+      
+        <td>2066</td>
+      
+        <td>1660</td>
+      
+        <td>1161</td>
+      
+        <td>1748</td>
+      
+        <td>1052</td>
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>64 × 32k</td>
+      
+        <td>55358</td>
+      
+        <td>12289</td>
+      
+        <td>4444</td>
+      
+        <td>12887</td>
+      
+        <td>2289</td>
+      
+    </tr>
+    
+  </tbody>
+</table>
+
+<h2>Throughput 主表 (total tok/s · per-GPU tok/s)</h2>
+<table>
+  <thead>
+    <tr>
+      <th>sweep</th><th>BSZ × CTX</th>
+      <th>Phase A FP8-16 (16 GPU)</th><th>V2 1P:1D (32 GPU)</th><th>V2 2P:2D (64 GPU)</th><th>V2 1P:3D (64 GPU)</th><th>V2 3P:1D (64 GPU)</th>
+    </tr>
+  </thead>
+  <tbody>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 32k</td>
+      
+        <td class="dash">—</td>
+      
+        
+          <td class="twoline-cell"><span class="total">374.1</span><span class="per-gpu">per-GPU 11.69</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">364.1</span><span class="per-gpu">per-GPU 5.69</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">368.0</span><span class="per-gpu">per-GPU 5.75</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">333.3</span><span class="per-gpu">per-GPU 5.21</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 32k</td>
+      
+        
+          <td class="twoline-cell"><span class="total">83.5</span><span class="per-gpu">per-GPU 5.22</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">414.5</span><span class="per-gpu">per-GPU 12.95</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">709.4</span><span class="per-gpu">per-GPU 11.08</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">418.4</span><span class="per-gpu">per-GPU 6.54</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">832.5</span><span class="per-gpu">per-GPU 13.01</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        
+          <td class="twoline-cell"><span class="total">209.6</span><span class="per-gpu">per-GPU 6.55</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">335.3</span><span class="per-gpu">per-GPU 5.24</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">211.2</span><span class="per-gpu">per-GPU 3.30</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">435.4</span><span class="per-gpu">per-GPU 6.80</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 64k</td>
+      
+        <td class="dash">—</td>
+      
+        
+          <td class="twoline-cell"><span class="total">214.3</span><span class="per-gpu">per-GPU 6.70</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">381.8</span><span class="per-gpu">per-GPU 5.97</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">216.1</span><span class="per-gpu">per-GPU 3.38</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">566.8</span><span class="per-gpu">per-GPU 8.86</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>32 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        
+          <td class="twoline-cell"><span class="total">101.4</span><span class="per-gpu">per-GPU 3.17</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">182.1</span><span class="per-gpu">per-GPU 2.85</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">102.6</span><span class="per-gpu">per-GPU 1.60</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">265.6</span><span class="per-gpu">per-GPU 4.15</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>6run</td>
+      <td>64 × 128k</td>
+      
+        <td class="dash">—</td>
+      
+        
+          <td class="twoline-cell"><span class="total">100.9</span><span class="per-gpu">per-GPU 3.15</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">184.2</span><span class="per-gpu">per-GPU 2.88</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">100.8</span><span class="per-gpu">per-GPU 1.58</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">282.9</span><span class="per-gpu">per-GPU 4.42</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>1 × 32k</td>
+      
+        
+          <td class="twoline-cell"><span class="total">27.8</span><span class="per-gpu">per-GPU 1.74</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">31.1</span><span class="per-gpu">per-GPU 0.97</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">30.8</span><span class="per-gpu">per-GPU 0.48</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">31.0</span><span class="per-gpu">per-GPU 0.48</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">31.2</span><span class="per-gpu">per-GPU 0.49</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>4 × 32k</td>
+      
+        
+          <td class="twoline-cell"><span class="total">57.2</span><span class="per-gpu">per-GPU 3.58</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">94.6</span><span class="per-gpu">per-GPU 2.96</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">100.4</span><span class="per-gpu">per-GPU 1.57</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">99.2</span><span class="per-gpu">per-GPU 1.55</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">95.0</span><span class="per-gpu">per-GPU 1.49</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>16 × 32k</td>
+      
+        
+          <td class="twoline-cell"><span class="total">72.5</span><span class="per-gpu">per-GPU 4.53</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">262.8</span><span class="per-gpu">per-GPU 8.21</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">305.0</span><span class="per-gpu">per-GPU 4.77</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">276.1</span><span class="per-gpu">per-GPU 4.31</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">289.2</span><span class="per-gpu">per-GPU 4.52</span></td>
+        
+      
+    </tr>
+    
+    <tr>
+      <td>align-4run</td>
+      <td>64 × 32k</td>
+      
+        
+          <td class="twoline-cell"><span class="total">83.5</span><span class="per-gpu">per-GPU 5.22</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">414.5</span><span class="per-gpu">per-GPU 12.95</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">709.4</span><span class="per-gpu">per-GPU 11.08</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">418.4</span><span class="per-gpu">per-GPU 6.54</span></td>
+        
+      
+        
+          <td class="twoline-cell"><span class="total">832.5</span><span class="per-gpu">per-GPU 13.01</span></td>
+        
+      
+    </tr>
+    
+  </tbody>
+</table>
+<p class="footnote">
+  * per-GPU = total ÷ gpu_count。增加 GPU 卡数虽然 total throughput 上升,但 per-GPU 效率会下降(典型 strong-scaling 损耗),客户在意 cost-per-token 时应同时看两栏。
+</p>
+
+<h2>拓扑 ranking (在 10-case sweep 上的均值)</h2>
+
+<h3>1. 平均 TPOT (ms — 越小越好)</h3>
+<div class="chart-wrap"><canvas id="chartTpot"></canvas></div>
+
+<h3>2. 平均 Total Throughput (tok/s — 越大越好)</h3>
+<div class="chart-wrap"><canvas id="chartThr"></canvas></div>
+
+<h3>3. 平均 per-GPU Throughput (tok/s/GPU — 越大越好)</h3>
+<div class="chart-wrap"><canvas id="chartPerGpu"></canvas></div>
+
+<h3>4. 平均 TTFT (ms — 越小越好)</h3>
+<div class="chart-wrap"><canvas id="chartTtft"></canvas></div>
+
+<h2>推荐配置 (V2 decode args 关键片段)</h2>
+<pre class="yaml-block">--tp-size 8           # 节点内 NVLink (314 GB/s)
+--pp-size 2           # 跨节点只传 hidden state (~MB / token)
+--dp-size 8           # 与 TP 对齐
+--ep-size 8           # 节点内 NVLink expert dispatch
+--enable-dp-attention
+--moe-dense-tp-size 1
+--enable-dp-lm-head
+--moe-a2a-backend deepep
+--deepep-mode low_latency        # NVLink intranode 不踩 EFA Gen-2 floor
+--ep-dispatch-algorithm dynamic
+--eplb-algorithm deepseek
+--disable-shared-experts-fusion
+--mem-fraction-static 0.65
+--cuda-graph-bs 1 2 4 8 16 24 32 48 64 96 128
+--max-running-requests 256
+--context-length 131072
+--attention-backend nsa
+--nsa-decode-backend flashmla_sparse
+--page-size 64
+--tokenizer-worker-num 8
+--enable-dynamic-batch-tokenizer
+--dynamic-batch-tokenizer-batch-size 8</pre>
+<p class="footnote">完整 ConfigMap 见 <code>05-1p1d-v2-optimal/manifests/04-configmap-phase-C-decode-v2-optimal.yaml</code>。Prefill 端 TP=8 PP=2 deepep normal,与 V2 decode 端 dispatch 形态一致;具体见 <code>03-configmap-phase-C-prefill-v2-optimal.yaml</code>。</p>
+
+<h2>拓扑选择决策表</h2>
+<table>
+  <thead><tr><th>业务场景</th><th>推荐拓扑</th><th>核心理由</th></tr></thead>
+  <tbody>
+    <tr><td>通用稳态 / 单 instance 起步</td><td>V2 1P:1D (32 GPU)</td><td>资源最经济,4 节点足够。avg TPOT=38.63ms</td></tr>
+    <tr><td>高吞吐(BSZ ≥32)</td><td>V2 2P:2D (64 GPU)</td><td>双 P + 双 D 并发,total throughput 最高,avg =330.3 tok/s</td></tr>
+    <tr><td>低 TPOT / decode-heavy</td><td>V2 1P:3D (64 GPU)</td><td>3 个 decode group 摊薄 decode 负载,avg TPOT=34.66ms 全场最低</td></tr>
+    <tr><td>prefill-heavy / 长 prompt 大 BSZ</td><td>V2 3P:1D (64 GPU)</td><td>3 个 prefill group,avg TTFT=4937ms 全场最低</td></tr>
+  </tbody>
+</table>
+
+<h2>附录: 失败 / 旁置尝试</h2>
+
+<div class="appendix-box">
+  <strong>A1. DeepEP low_latency baseline (TP=16 DP=16)</strong> <span class="pill">DEPRECATED</span><br>
+  现状 stock 配置 — decode 跨节点 EFA Gen-2 LL 路径 9.7× 慢于 NVLink intranode,TPOT 锁死 ~234ms,<strong>不可用</strong>。Archive 在 <code>05-1p1d-v2-optimal/attempts/deepep-low-latency/</code>。
+</div>
+
+<div class="appendix-box">
+  <strong>A2. V1 (TP=16 DP=16 a2a=none + NCCL stock)</strong> <span class="pill">SUBOPTIMAL</span><br>
+  V1 把 a2a 改 NCCL stock,TPOT ~37-42ms,4-5× 优于 deepep+LL,但 TP 跨 2 节点仍受 EFA 物理 BW 限制。被 V2 (NVLink intranode a2a) 完全覆盖。Archive 在 <code>05-1p1d-v2-optimal/attempts/a2a-none-V1/</code>,数据见 <code>v1-bench-summary.csv</code>。
+</div>
+
+<div class="appendix-box">
+  <strong>A3. V3 优化探索 (1P:1D 上 8 候选)</strong> <span class="pill">ALL NEGATIVE</span><br>
+  baseline 锚点 V2 BSZ=64 CTX=32k TPOT=42.33ms,过线阈值 ≤38.10ms (≥10% 改善):
+  <ul class="simple">
+    <li><strong>C1</strong> cuda-graph-max-bs 256 — 42.58ms (+0.59%) NEUTRAL</li>
+    <li><strong>C2</strong> ep-num-redundant-experts 32 — FAIL (PD layout 不对称,KVTransferError)</li>
+    <li><strong>C3</strong> max-running-requests 512 — 43.86ms (+3.6%) NEUTRAL/slight NEG</li>
+    <li><strong>C4</strong> tokenizer-worker 16 — 44.83ms (+5.9%) NEUTRAL</li>
+    <li><strong>C5</strong> num-continuous-decode-steps 2 — HANG (PP=2 死锁)</li>
+    <li><strong>C6</strong> nsa-decode-backend flashmla_kv — FAIL (PD KV dtype 不对称)</li>
+    <li><strong>C7</strong> enable-eplb — FAIL (NCCL timeout, EPLB 改 layout 但 prefill 不同步)</li>
+    <li><strong>C8</strong> PP=4 TP=4 — HANG (PP=4 流水气泡叠 dp-attention 协调,decode 不前进)</li>
+  </ul>
+  解释: V2 decode hot path 已经 GPU compute-bound (NSA + MoE GEMM),调度参数能动的杠杆很小。详见 <code>09-v3-optimization/exploration-log.md</code>。
+</div>
+
+<h2>数据源 (find 实际扫描)</h2>
+<table>
+  <thead><tr><th>配置</th><th>CSV 路径 (相对 sa-east-1-p5e-pd-experiment/)</th><th>GPU</th></tr></thead>
+  <tbody>
+    <tr><td>Phase A FP8-16 baseline</td><td>05-1p1d-aux-phaseA-fp8-16/results/phase-a-fp8-16-nodp-aux.csv</td><td>16</td></tr>
+    <tr><td>V2 1P:1D</td><td>05-1p1d-v2-optimal/results/v2-bench-summary.csv</td><td>32</td></tr>
+    <tr><td>V2 2P:2D</td><td>06-2p2d-v2/results/2p2d-v2-bench-summary.csv</td><td>64</td></tr>
+    <tr><td>V2 1P:3D</td><td>07-1p3d-v2/results/1p3d-v2-bench-summary.csv</td><td>64</td></tr>
+    <tr><td>V2 3P:1D</td><td>08-3p1d-v2/results/3p1d-v2-bench-summary.csv</td><td>64</td></tr>
+  </tbody>
+</table>
+<p class="footnote">合并 master.csv 落 <code>10-final-html-report/data/master.csv</code>,可独立复查。</p>
+
+<script>
+const labels = ["V2 1P:1D (32 GPU)", "V2 2P:2D (64 GPU)", "V2 1P:3D (64 GPU)", "V2 3P:1D (64 GPU)"];
+const opts = (yLabel) => ({
+  responsive: true, maintainAspectRatio: false,
+  plugins: { legend: { display: false } },
+  scales: { y: { beginAtZero: false, title: { display: true, text: yLabel } } }
+});
+
+new Chart(document.getElementById('chartTpot'), {
+  type: 'bar',
+  data: { labels, datasets: [{ label: 'avg TPOT (ms)',
+    data: [38.63, 37.37, 34.66, 42.58],
+    backgroundColor: '#3b82f6' }] },
+  options: opts('mean TPOT (ms, lower=better)')
+});
+new Chart(document.getElementById('chartThr'), {
+  type: 'bar',
+  data: { labels, datasets: [{ label: 'avg total tok/s',
+    data: [221.8, 330.3, 224.2, 396.4],
+    backgroundColor: '#10b981' }] },
+  options: opts('total throughput (tok/s, higher=better)')
+});
+new Chart(document.getElementById('chartPerGpu'), {
+  type: 'bar',
+  data: { labels, datasets: [{ label: 'avg per-GPU tok/s',
+    data: [6.93, 5.16, 3.5, 6.19],
+    backgroundColor: '#f59e0b' }] },
+  options: opts('per-GPU throughput (tok/s/GPU, higher=better)')
+});
+new Chart(document.getElementById('chartTtft'), {
+  type: 'bar',
+  data: { labels, datasets: [{ label: 'avg TTFT (ms)',
+    data: [17567.0, 8453.0, 17913.0, 4937.0],
+    backgroundColor: '#ef4444' }] },
+  options: opts('mean TTFT (ms, lower=better)')
+});
+</script>
+
+</body>
+</html>

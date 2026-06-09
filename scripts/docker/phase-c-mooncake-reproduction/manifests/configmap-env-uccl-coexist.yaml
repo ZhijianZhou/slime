@@ -1,0 +1,63 @@
+# ConfigMap: NCCL <-> UCCL-EP coexistence tuning (LAYERED on TOP of -base).
+#
+# !!  ONLY layer this on top of glm51-pd-env-efa-base when UCCL-EP runs   !!
+# !!  CONCURRENTLY with NCCL on the same fabric. Specifically:            !!
+# !!    SGLang Phase B  (--moe-a2a-backend deepep)                        !!
+# !!    SGLang Phase C  (prefill + decode, both deepep)                   !!
+# !!    UCCL self-tests (W1.2 / W1.3 — UCCL is the primary load and       !!
+# !!                     bootstrap NCCL still issues collectives)         !!
+# !!                                                                       !!
+# !!  DO NOT layer this onto a pure NCCL self-test (W1.1 / Phase A).       !!
+# !!  Forcing PROTO=simple + ALGO=Ring + MAX_NCHANNELS=32 SUPPRESSES       !!
+# !!  NCCL's auto-tuner and costs ~24% bandwidth (370 vs 488 GB/s on       !!
+# !!  16 GiB all_reduce, p5en × 4 nodes × 16 EFA NICs).                    !!
+#
+# Why each entry?
+#   NCCL_PROTO=simple
+#       UCCL recommendation. Forces simple proto to keep NCCL out of LL/LL128
+#       fast paths that contend with UCCL-EP for SRD slots. For UCCL-EP
+#       coexistence this is well-documented. For pure NCCL it costs ~25% bw
+#       on large all_reduce.
+#   NCCL_ALGO=Ring
+#       UCCL recommendation. Forces Ring (vs auto-select Tree+Ring). For
+#       large all_reduce on 4 nodes Tree is typically 20–30% better, so do
+#       NOT force this when NCCL runs alone.
+#   NCCL_MAX_NCHANNELS=32
+#       UCCL Megatron README — bounds NCCL channel count so it doesn't
+#       starve EFA SRD when UCCL-EP is also issuing RDMA. Only meaningful
+#       when UCCL-EP coexists; on a pure-NCCL run, 32 > 16 NICs causes
+#       channel-on-NIC contention and degrades bandwidth.
+#   NETS_PER_GPU=2
+#       Read by UCCL (16 EFA / 8 GPU = 2 per GPU on p5en). NCCL ignores it,
+#       so it's harmless on NCCL-only runs but noisy. Keep it scoped here
+#       so the coexistence layer is self-describing.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: glm51-pd-env-uccl-coexist
+  namespace: glm51-pd
+  labels:
+    app.kubernetes.io/name: glm51-pd
+    app.kubernetes.io/component: env
+data:
+  NCCL_PROTO: "simple"
+  NCCL_ALGO: "Ring"
+  NCCL_MAX_NCHANNELS: "32"
+  NETS_PER_GPU: "2"
+
+  # ─── NVSHMEM on AWS EFA (DeepEP backend) ──────────────────────────────
+  # DeepEP uses NVSHMEM for cross-node a2a. Default NVSHMEM build path is
+  # IBGDA which requires Mellanox CX-7/8 (mlx5* devices). p5en uses EFA
+  # (rdmap*), so IBGDA init fails:
+  #   "device rdmap162s0 is not supported (expected HCA interface: mlx5)"
+  #   "init failed for transport: IBGDA"
+  # Force libfabric/EFA path:
+  NVSHMEM_DISABLE_IBGDA: "1"
+  NVSHMEM_REMOTE_TRANSPORT: "libfabric"
+  NVSHMEM_LIBFABRIC_PROVIDER: "efa"
+  # Empty NVSHMEM_HCA_LIST defeats default mlx5 scan
+  NVSHMEM_HCA_LIST: ""
+  # Use NVLink (NVSHMEM "p2p") for intra-node, libfabric for inter-node
+  NVSHMEM_DISABLE_P2P: "0"
+  # Bootstrap via PyTorch's distributed init (default for SGLang DeepEP)
+  NVSHMEM_BOOTSTRAP: "UID"
