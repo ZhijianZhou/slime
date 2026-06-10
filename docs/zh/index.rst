@@ -96,6 +96,7 @@ slime 的设计目标，是让这两大能力彼此强化，同时避免把系�
    _examples_synced/retool/README.md
    _examples_synced/multi_agent/README.md
    _examples_synced/coding_agent_rl/README.md
+   examples/claude-code-ags.md
 
 .. toctree::
    :maxdepth: 1

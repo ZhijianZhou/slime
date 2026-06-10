@@ -1,7 +1,75 @@
-# Claude Code on AGS notes
+# Claude Code AGS Training Example
 
-This directory records the current operational contract for running the
-official `examples/coding_agent_rl` Claude Code path with AGS sandboxes.
+This directory contains the AGS-oriented launchers, environment defaults, and
+verification tools for running Claude Code based software-engineering RL with
+slime. It extends the generic `examples/coding_agent_rl` path with the pieces
+needed when each rollout sample runs in an AGS sandbox and calls back to a
+slime-hosted Anthropic-compatible adapter.
+
+Use this example when you want to train or evaluate a coding agent on
+SWE-style tasks where the agent:
+
+- boots a fresh sandbox per trial,
+- runs Claude Code against a model served by slime/SGLang,
+- captures the produced `git diff`,
+- evaluates that diff in a clean sandbox, and
+- returns token-level trajectories to slime for RL training.
+
+The generic coding-agent loop lives in `examples/coding_agent_rl`. This
+directory keeps the AGS deployment contract, production launchers, Claude Code
+environment defaults, SWE-bench verification utilities, and cluster
+reachability checks.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `README.md` | AGS deployment, launch, tuning, and verification notes. |
+| `DATA_REQUIREMENTS.md` | Dataset schemas and metadata requirements for SWE rollout/eval rows. |
+| `CLAUDE_CODE_ENV_VARS.md` | Claude Code environment variables and default policy. |
+| `claude_code_env.sh` | Shared Claude Code environment defaults used by launchers. |
+| `run_qwen36_35b_a3b_swe_4nodes_ags.sh` | Main multi-node AGS training launcher. |
+| `run_swe484_eval_only_35b_ags.sh` | SWE-bench evaluation-only launcher. |
+| `run_swe128_local_docker_timeline_35b_ags.sh` | Local Docker timeline/debug launcher for smaller SWE subsets. |
+| `run_swe484_local_docker_timeline_35b_ags.sh` | Local Docker timeline/debug launcher for SWE-bench Verified scale. |
+| `verify_gold_patches_pooled.py` | Fresh-sandbox gold-patch verifier for reward/eval metadata. |
+| `swebench_rollout_metrics.py` | Aggregates rollout outputs into pass@k and per-problem metrics. |
+| `visualize_rollout_timeline.py` | Builds timing views from rollout timeline logs. |
+
+## Quick Start
+
+1. Prepare the standard slime training environment, model checkpoint, and
+   SGLang/Megatron conversion paths.
+2. Prepare a SWE-style JSONL or parquet dataset that follows
+   `DATA_REQUIREMENTS.md`.
+3. Configure AGS credentials and Claude Code/runtime defaults. Start from
+   `examples/coding_agent_rl/.env.example`, then apply
+   `examples/claudecode-ags/claude_code_env.sh`.
+4. Expose the Anthropic-compatible adapter to AGS sandboxes. In the HyperPod
+   deployment used by this example, the public URL is provided by an ALB and is
+   exported as `SLIME_ADAPTER_PUBLIC_URL` and `ANTHROPIC_BASE_URL`.
+5. Run a reachability or one-sample rollout smoke before launching a full
+   training/eval job.
+6. Launch the appropriate script from this directory and keep the generated
+   rollout dumps, timeline logs, and pass@k metrics with the run artifact.
+
+For the common end-to-end training path, update the checkpoint, dataset,
+runtime, and cluster-specific variables in:
+
+```bash
+examples/claudecode-ags/run_qwen36_35b_a3b_swe_4nodes_ags.sh
+```
+
+Then run it from the Ray head node:
+
+```bash
+cd slime
+bash examples/claudecode-ags/run_qwen36_35b_a3b_swe_4nodes_ags.sh
+```
+
+For the shared adapter and sandbox contract, read
+`examples/coding_agent_rl/README.md` first. Use this README for the AGS-specific
+networking, timeout, concurrency, and verification details.
 
 ## Current status
 
