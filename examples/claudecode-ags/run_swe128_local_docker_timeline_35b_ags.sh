@@ -41,6 +41,10 @@ if [[ -f "${ENV_FILE}" ]]; then
   set +a
 fi
 
+CLAUDE_CODE_ENV_HELPER="${CLAUDE_CODE_ENV_HELPER:-${SLIME_DIR}/examples/claudecode-ags/claude_code_env.sh}"
+# shellcheck disable=SC1090
+source "${CLAUDE_CODE_ENV_HELPER}"
+
 DEFAULT_SLIME_ADAPTER_PUBLIC_URL="http://k8s-raysyste-slimerec-19cd5c1e6b-1611303801.eu-north-1.elb.amazonaws.com"
 SLIME_ADAPTER_PUBLIC_URL="${SLIME_ADAPTER_PUBLIC_URL:-${ANTHROPIC_BASE_URL:-${DEFAULT_SLIME_ADAPTER_PUBLIC_URL}}}"
 SLIME_ADAPTER_PUBLIC_URL="${SLIME_ADAPTER_PUBLIC_URL%/}"
@@ -110,16 +114,7 @@ export SWE_AGS_NODE_DIR="${SWE_AGS_NODE_DIR:-/opt/node-cos}"
 export SWE_AGS_CC_DIR="${SWE_AGS_CC_DIR:-/opt/cc-cos}"
 export SWE_AGS_TCP_SLOW_START_AFTER_IDLE="${SWE_AGS_TCP_SLOW_START_AFTER_IDLE:-0}"
 export SWE_API_TIMEOUT_MS="${SWE_API_TIMEOUT_MS:-900000}"
-export SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS="${SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS:-32768}"
-export SWE_CLAUDE_CODE_AUTO_COMPACT_WINDOW="${SWE_CLAUDE_CODE_AUTO_COMPACT_WINDOW:-80000}"
-export SWE_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="${SWE_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-0.83}"
-export SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING="${SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING:-1}"
-export SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY="${SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY:-1}"
-export SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE="${SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE:-1}"
-export SWE_BASH_DEFAULT_TIMEOUT_MS="${SWE_BASH_DEFAULT_TIMEOUT_MS:-300000}"
-export SWE_BASH_MAX_TIMEOUT_MS="${SWE_BASH_MAX_TIMEOUT_MS:-900000}"
-export SWE_BASH_MAX_OUTPUT_LENGTH="${SWE_BASH_MAX_OUTPUT_LENGTH:-131072}"
-export SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS="${SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS:-0}"
+load_claude_code_env
 
 # EFA/NCCL env. Keep local docker eval aligned with the host-reachability
 # launcher, but be stricter when EFA is unavailable: force NCCL off the OFI
@@ -200,9 +195,7 @@ export VERL_REWARD_F2P_THRESHOLD="${VERL_REWARD_F2P_THRESHOLD:-1.0}"
 export VERL_REWARD_P2P_THRESHOLD="${VERL_REWARD_P2P_THRESHOLD:-0.99}"
 
 export SWE_CC_MODEL="${SWE_CC_MODEL:-slime-actor}"
-SETTINGS_JSON='{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true,"autoCompactWindow":80000}'
-AGENTS_JSON='{"investigator":{"description":"Searches the repo for relevant files before any edit","prompt":"You are an investigator sub-agent. Use Grep/Read/Glob to find every file relevant to the user task, then return a short bulleted summary. Do NOT edit anything.","tools":["Grep","Read","Glob"]}}'
-export SWE_CLAUDE_EXTRA_ARGS="${SWE_CLAUDE_EXTRA_ARGS:---settings '${SETTINGS_JSON}' --disable-slash-commands --agents '${AGENTS_JSON}' --disallowedTools WebFetch WebSearch}"
+build_claude_extra_args
 export SWE_EVAL_TEMPERATURE="${SWE_EVAL_TEMPERATURE:-0.6}"
 export SWE_EVAL_TOP_P="${SWE_EVAL_TOP_P:-0.95}"
 export SWE_EVAL_TOP_K="${SWE_EVAL_TOP_K:-20}"
@@ -226,7 +219,7 @@ SLIME_PREFILL_NUM_SERVERS="${SLIME_PREFILL_NUM_SERVERS:-0}"
 SLIME_SGLANG_ROUTER_POLICY="${SLIME_SGLANG_ROUTER_POLICY:-consistent_hashing}"
 SLIME_SGLANG_ROUTER_PREFILL_POLICY="${SLIME_SGLANG_ROUTER_PREFILL_POLICY:-consistent_hashing}"
 SLIME_SGLANG_ROUTER_DECODE_POLICY="${SLIME_SGLANG_ROUTER_DECODE_POLICY:-consistent_hashing}"
-ROLLOUT_MAX_CONTEXT_LEN="${ROLLOUT_MAX_CONTEXT_LEN:-96000}"
+ROLLOUT_MAX_CONTEXT_LEN="${ROLLOUT_MAX_CONTEXT_LEN:-128000}"
 ROLLOUT_MAX_RESPONSE_LEN="${ROLLOUT_MAX_RESPONSE_LEN:-4096}"
 ROLLOUT_TASK_TIMEOUT_SEC="${ROLLOUT_TASK_TIMEOUT_SEC:-7200}"
 RESTART_RAY="${RESTART_RAY:-0}"
@@ -416,6 +409,8 @@ keys = (
     "NO_PROXY",
     "PYTHONPATH",
 )
+keys = list(keys)
+keys.extend(k for k in os.environ.get("CLAUDE_CODE_RUNTIME_ENV_KEYS", "").split(",") if k)
 env = {k: os.environ[k] for k in keys if k in os.environ}
 print(json.dumps({"env_vars": env}))
 PY

@@ -62,7 +62,14 @@ def _bundle_b64(bundle_dir: Path) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _eval_cmd(*, instance_id: str, bundle_b64: str) -> str:
+def _targets_json_b64(handoff_dir: Path, instance_id: str) -> str:
+    targets_path = handoff_dir / "tasks" / instance_id / "targets.json"
+    if not targets_path.exists():
+        return ""
+    return base64.b64encode(targets_path.read_bytes()).decode("ascii")
+
+
+def _eval_cmd(*, instance_id: str, bundle_b64: str, targets_b64: str = "") -> str:
     safe = _safe_id(instance_id)
     tests_dir = f"/tmp/slime_error2task_tests_{safe}"
     logs_dir = f"/tmp/slime_error2task_logs_{safe}"
@@ -74,6 +81,8 @@ def _eval_cmd(*, instance_id: str, bundle_b64: str) -> str:
             f"TESTS_DIR={shlex.quote(tests_dir)}",
             f"LOGS_DIR={shlex.quote(logs_dir)}",
             f"TGZ={shlex.quote(tgz)}",
+            f"TARGETS_B64={shlex.quote(targets_b64)}",
+            "export TESTS_DIR LOGS_DIR TGZ TARGETS_B64",
             'rm -rf "$TESTS_DIR" "$LOGS_DIR" "$TGZ"',
             'mkdir -p "$TESTS_DIR" "$LOGS_DIR/verifier"',
             f"printf %s {shlex.quote(bundle_b64)} | base64 -d > \"$TGZ\"",
@@ -98,6 +107,86 @@ def _eval_cmd(*, instance_id: str, bundle_b64: str) -> str:
             "if not reward_path.exists():",
             "    raise SystemExit(1)",
             "reward = json.loads(reward_path.read_text())",
+            "targets = {}",
+            "raw_targets = os.environ.get('TARGETS_B64', '')",
+            "if raw_targets:",
+            "    import base64",
+            "    targets = json.loads(base64.b64decode(raw_targets).decode())",
+            "def _target_list(*keys):",
+            "    for key in keys:",
+            "        value = targets.get(key)",
+            "        if isinstance(value, list):",
+            "            return [str(x) for x in value]",
+            "    return []",
+            "def _status_by_target(xml_path, target_names):",
+            "    import xml.etree.ElementTree as ET",
+            "    statuses = {name: 'missing' for name in target_names}",
+            "    if not xml_path.exists():",
+            "        return statuses",
+            "    root = ET.parse(xml_path).getroot()",
+            "    cases = root.findall('.//testcase') if root.tag != 'testcase' else [root]",
+            "    by_last = {}",
+            "    by_suffix = []",
+            "    for case in cases:",
+            "        classname = str(case.get('classname') or '')",
+            "        name = str(case.get('name') or '')",
+            "        status = 'passed'",
+            "        if case.find('failure') is not None:",
+            "            status = 'failed'",
+            "        elif case.find('error') is not None:",
+            "            status = 'error'",
+            "        elif case.find('skipped') is not None:",
+            "            status = 'skipped'",
+            "        by_last.setdefault(name.split('[')[0], status)",
+            "        by_suffix.append((f'{classname}::{name}', status))",
+            "    for target in target_names:",
+            "        last = target.split('::')[-1].split('[')[0]",
+            "        if last in by_last:",
+            "            statuses[target] = by_last[last]",
+            "            continue",
+            "        for suffix, status in by_suffix:",
+            "            if suffix.endswith(target) or target.endswith(suffix):",
+            "                statuses[target] = status",
+            "                break",
+            "    return statuses",
+            "def _summarize(statuses):",
+            "    total = len(statuses)",
+            "    passed = sum(1 for s in statuses.values() if s == 'passed')",
+            "    failed = sum(1 for s in statuses.values() if s == 'failed')",
+            "    errors = sum(1 for s in statuses.values() if s == 'error')",
+            "    skipped = sum(1 for s in statuses.values() if s == 'skipped')",
+            "    missing = sum(1 for s in statuses.values() if s == 'missing')",
+            "    return {",
+            "        'total': total,",
+            "        'passed': passed,",
+            "        'failed': failed,",
+            "        'errors': errors,",
+            "        'skipped': skipped,",
+            "        'missing': missing,",
+            "        'pass_rate': round(passed / total, 4) if total else 0.0,",
+            "        'all_passed': total > 0 and passed == total,",
+            "        'statuses': statuses,",
+            "    }",
+            "f2p_targets = _target_list('fail2pass_targets', 'f2p_targets', 't2p_targets')",
+            "p2p_targets = _target_list('pass2pass_targets', 'p2p_targets')",
+            "if f2p_targets or p2p_targets:",
+            "    xml_path = Path(os.environ['LOGS_DIR']) / 'verifier' / 'results.xml'",
+            "    f2p = _summarize(_status_by_target(xml_path, f2p_targets))",
+            "    p2p = _summarize(_status_by_target(xml_path, p2p_targets))",
+            "    reward.update({",
+            "        'f2p': f2p,",
+            "        't2p': f2p,",
+            "        'p2p': p2p,",
+            "        'f2p_passed': f2p['passed'],",
+            "        'f2p_total': f2p['total'],",
+            "        'f2p_pass_rate': f2p['pass_rate'],",
+            "        't2p_passed': f2p['passed'],",
+            "        't2p_total': f2p['total'],",
+            "        't2p_pass_rate': f2p['pass_rate'],",
+            "        'p2p_passed': p2p['passed'],",
+            "        'p2p_total': p2p['total'],",
+            "        'p2p_pass_rate': p2p['pass_rate'],",
+            "    })",
             "print('SLIME_ERROR2TASK_REWARD_JSON=' + json.dumps(reward, ensure_ascii=False, sort_keys=True))",
             "overall = float(reward.get('overall') or 0.0)",
             "raise SystemExit(0 if overall >= 1.0 else 1)",
@@ -147,6 +236,7 @@ def convert_file(input_jsonl: Path, handoff_dir: Path) -> list[dict[str, Any]]:
         )
         bundle_dir = handoff_dir / test_bundle
         bundle_b64 = _bundle_b64(bundle_dir)
+        targets_b64 = _targets_json_b64(handoff_dir, instance_id)
 
         metadata = {
             "instance_id": instance_id,
@@ -154,7 +244,7 @@ def convert_file(input_jsonl: Path, handoff_dir: Path) -> list[dict[str, Any]]:
             "workdir": workdir,
             "problem_statement": problem,
             "pre_commands": extra.get("pre_commands") or "",
-            "eval_cmd": _eval_cmd(instance_id=instance_id, bundle_b64=bundle_b64),
+            "eval_cmd": _eval_cmd(instance_id=instance_id, bundle_b64=bundle_b64, targets_b64=targets_b64),
             "swepro": None,
             "error2task": {
                 "data_source": row.get("data_source"),

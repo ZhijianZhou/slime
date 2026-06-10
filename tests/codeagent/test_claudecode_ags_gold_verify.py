@@ -1,6 +1,8 @@
 import asyncio
+import importlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +13,7 @@ NUM_GPUS = 0
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "examples/claudecode-ags/verify_gold_patches_pooled.py"
+EVAL_CMD_MODULE = ROOT / "examples/claudecode-ags/swebench_eval_cmd.py"
 
 
 def load_module():
@@ -20,6 +23,36 @@ def load_module():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def load_eval_cmd_module():
+    module_dir = str(EVAL_CMD_MODULE.parent)
+    if module_dir not in sys.path:
+        sys.path.insert(0, module_dir)
+    return importlib.import_module("swebench_eval_cmd")
+
+
+def test_swebench_eval_cmd_public_module_builds_parser_visible_pytest_commands():
+    mod = load_eval_cmd_module()
+
+    cmd = mod.build_eval_cmd(
+        repo="astropy/astropy",
+        version="5.1",
+        test_patch="",
+        fail_to_pass=["astropy/io/ascii/tests/test_qdp.py::test_roundtrip[True]"],
+        pass_to_pass=["astropy/io/ascii/tests/test_qdp.py::test_get_lines_from_qdp"],
+    )
+
+    assert "python -m pytest -vv" in cmd or "pytest -vv" in cmd
+    assert "-q" not in cmd
+    assert "'astropy/io/ascii/tests/test_qdp.py::test_roundtrip[True]'" in cmd
+
+
+def test_gold_verifier_reuses_public_swebench_eval_cmd_builder():
+    mod = load_module()
+    eval_cmd_mod = load_eval_cmd_module()
+
+    assert mod.build_eval_cmd is eval_cmd_mod.build_eval_cmd
 
 
 def test_build_eval_jobs_extracts_gold_patch_and_rollout_eval_metadata():
@@ -126,7 +159,7 @@ def test_build_eval_cmd_uses_pytest_nodeids_for_astropy():
         pass_to_pass=["astropy/io/ascii/tests/test_qdp.py::test_get_lines_from_qdp"],
     )
 
-    assert "pytest -rA" in cmd
+    assert "pytest -vv -rA" in cmd
     assert "'astropy/io/ascii/tests/test_qdp.py::test_roundtrip[True]'" in cmd
     assert "python -m pip install" in cmd
 
@@ -149,7 +182,7 @@ def test_build_eval_cmd_prefers_patch_file_directive_over_all_pytest_nodeids():
         ],
     )
 
-    assert "pytest -rA testing/test_unittest.py" in cmd
+    assert "pytest -vv -rA testing/test_unittest.py" in cmd
     assert "test_pdb_teardown_skipped[@unittest.skip]" not in cmd
     assert "test_setup_inheritance_skipping[test_setup_skip.py-1]" not in cmd
 
@@ -168,7 +201,7 @@ def test_build_eval_cmd_skips_unsafe_pre_install_commands_already_in_image():
     assert "apt-get" not in cmd
     assert "wget -O" not in cmd
     assert "tar -xvzf" not in cmd
-    assert "pytest -rA lib/matplotlib/tests/test_category.py" in cmd
+    assert "pytest -vv -rA lib/matplotlib/tests/test_category.py" in cmd
 
 
 def test_build_eval_cmd_skips_pre_install_that_writes_system_locale_files():
@@ -318,6 +351,83 @@ def test_grade_swebench_eval_exposes_reward_compatible_p2p_threshold():
     assert grade["resolved"] is True
     assert grade["reward"] == 1.0
     assert grade["reward_tests_status"]["PASS_TO_PASS"]["failure"] == ["tests/test_sample.py::test_ok_99"]
+
+
+def test_grade_swebench_eval_parses_pytest_progress_suffix_lines():
+    mod = load_module()
+
+    grade = mod.grade_swebench_eval(
+        repo="astropy/astropy",
+        instance_id="astropy__astropy-7671",
+        fail_to_pass=["astropy/utils/tests/test_introspection.py::test_minversion"],
+        pass_to_pass=[
+            "astropy/utils/tests/test_introspection.py::test_pkg_finder",
+            "astropy/utils/tests/test_introspection.py::test_find_current_mod",
+            "astropy/utils/tests/test_introspection.py::test_find_mod_objs",
+        ],
+        stdout=(
+            "astropy/utils/tests/test_introspection.py::test_pkg_finder \x1b[32mPASSED\x1b[0m\x1b[32m [ 25%]\x1b[0m\n"
+            "astropy/utils/tests/test_introspection.py::test_find_current_mod \x1b[32mPASSED\x1b[0m\x1b[32m [ 50%]\x1b[0m\n"
+            "astropy/utils/tests/test_introspection.py::test_find_mod_objs \x1b[32mPASSED\x1b[0m\x1b[32m [ 75%]\x1b[0m\n"
+            "astropy/utils/tests/test_introspection.py::test_minversion \x1b[32mPASSED\x1b[0m\x1b[32m [100%]\x1b[0m\n"
+        ),
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["resolved"] is True
+    assert grade["reward"] == 1.0
+    assert grade["status_map"]["astropy/utils/tests/test_introspection.py::test_minversion"] == "PASSED"
+    assert grade["tests_status"]["FAIL_TO_PASS"]["failure"] == []
+    assert grade["tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_swebench_eval_falls_back_for_status_after_pytest_nodeid_lines():
+    mod = load_module()
+
+    grade = mod.grade_swebench_eval(
+        repo="pydata/xarray",
+        instance_id="pydata__xarray-2905",
+        fail_to_pass=["xarray/tests/test_variable.py::TestAsCompatibleData::test_unsupported_type"],
+        pass_to_pass=["xarray/tests/test_variable.py::TestVariable::test_properties"],
+        stdout=(
+            "xarray/tests/test_variable.py::TestVariable::test_properties PASSED [  1%]\n"
+            "xarray/tests/test_variable.py::TestAsCompatibleData::test_unsupported_type PASSED [100%]\n"
+            "==================== 2 passed in 0.12s ====================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["resolved"] is True
+    assert grade["reward"] == 1.0
+    assert grade["status_map"]["xarray/tests/test_variable.py::TestAsCompatibleData::test_unsupported_type"] == "PASSED"
+    assert grade["tests_status"]["FAIL_TO_PASS"]["failure"] == []
+    assert grade["tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_swebench_eval_uses_swe_style_parser_for_matplotlib_verbose_lines():
+    mod = load_module()
+
+    grade = mod.grade_swebench_eval(
+        repo="matplotlib/matplotlib",
+        instance_id="matplotlib__matplotlib-18869",
+        fail_to_pass=["lib/matplotlib/tests/test_axes.py::test_fixed_aspect"],
+        pass_to_pass=["lib/matplotlib/tests/test_axes.py::test_twinx"],
+        stdout=(
+            "lib/matplotlib/tests/test_axes.py::test_twinx PASSED [ 50%]\n"
+            "lib/matplotlib/tests/test_axes.py::test_fixed_aspect PASSED [100%]\n"
+            "==================== 2 passed in 0.12s ====================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["resolved"] is True
+    assert grade["reward"] == 1.0
+    assert grade["parser"] == "parse_log_matplotlib+swe_pytest"
+    assert grade["tests_status"]["FAIL_TO_PASS"]["failure"] == []
+    assert grade["tests_status"]["PASS_TO_PASS"]["failure"] == []
 
 
 def test_progress_line_reports_counts_rate_eta_and_bar():

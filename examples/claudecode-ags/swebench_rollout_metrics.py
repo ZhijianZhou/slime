@@ -49,6 +49,24 @@ def _grade(sample: dict[str, Any]) -> dict[str, Any]:
     return grade if isinstance(grade, dict) else {}
 
 
+def _trial_artifacts(sample: dict[str, Any]) -> dict[str, Any]:
+    md = _metadata(sample)
+    keys = (
+        "model_patch_path",
+        "model_patch_bytes",
+        "model_patch_sha256",
+        "claude_exit_code",
+        "claude_diagnostic_path",
+        "eval_stdout_path",
+        "eval_stdout_bytes",
+        "eval_stdout_sha256",
+        "eval_stderr_path",
+        "eval_stderr_bytes",
+        "eval_stderr_sha256",
+    )
+    return {key: md[key] for key in keys if key in md}
+
+
 def _bucket(grade: dict[str, Any], name: str) -> dict[str, Any]:
     tests_status = grade.get("reward_tests_status") or {}
     bucket = tests_status.get(name) or {}
@@ -66,6 +84,7 @@ def _trial_rows(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
         reward = max(_reward(part) for part in parts)
         grade = next((_grade(part) for part in parts if _grade(part)), {})
         first = parts[0]
+        artifacts = _trial_artifacts(first)
         rows.append(
             {
                 "instance_id": instance_id,
@@ -78,6 +97,7 @@ def _trial_rows(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "rollout_id": first.get("rollout_id"),
                 "session_id": first.get("session_id"),
                 "swebench_grade": grade,
+                **artifacts,
             }
         )
     rows.sort(key=lambda r: (r["instance_id"], str(r["index"]), str(r["group_index"]), r["trial_key"]))
@@ -209,4 +229,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

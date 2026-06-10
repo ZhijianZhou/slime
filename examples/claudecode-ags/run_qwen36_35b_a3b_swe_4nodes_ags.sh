@@ -35,6 +35,9 @@ set -x
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 SLIME_DIR="${SLIME_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
+CLAUDE_CODE_ENV_HELPER="${CLAUDE_CODE_ENV_HELPER:-${SCRIPT_DIR}/claude_code_env.sh}"
+# shellcheck disable=SC1090
+source "${CLAUDE_CODE_ENV_HELPER}"
 
 # ============ actor model parallelism ============
 export TP_SIZE="${TP_SIZE:-2}"
@@ -302,14 +305,7 @@ export SWE_GENERATE_GUARD_SEC="${SWE_GENERATE_GUARD_SEC:-2700}"
 export SWE_BOOT_CONCURRENCY="${SWE_BOOT_CONCURRENCY:-128}"
 export SWE_BOOT_RETRIES="${SWE_BOOT_RETRIES:-2}"
 export SWE_API_TIMEOUT_MS="${SWE_API_TIMEOUT_MS:-900000}"
-export SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS="${SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS:-32768}"
-export SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING="${SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING:-1}"
-export SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY="${SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY:-1}"
-export SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE="${SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE:-1}"
-export SWE_BASH_DEFAULT_TIMEOUT_MS="${SWE_BASH_DEFAULT_TIMEOUT_MS:-300000}"
-export SWE_BASH_MAX_TIMEOUT_MS="${SWE_BASH_MAX_TIMEOUT_MS:-900000}"
-export SWE_BASH_MAX_OUTPUT_LENGTH="${SWE_BASH_MAX_OUTPUT_LENGTH:-131072}"
-export SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS="${SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS:-0}"
+load_claude_code_env
 export SWE_ROLLOUT_TIMELINE="${SWE_ROLLOUT_TIMELINE:-0}"
 export SWE_ROLLOUT_TIMELINE_DIR="${SWE_ROLLOUT_TIMELINE_DIR:-}"
 
@@ -332,9 +328,7 @@ if [[ -n "${SLIME_ADAPTER_PUBLIC_URL}" ]]; then
 fi
 
 # Optional: register a read-only investigator sub-agent.
-SETTINGS_JSON='{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true,"autoCompactWindow":80000}'
-AGENTS_JSON='{"investigator":{"description":"Searches the repo for relevant files before any edit","prompt":"You are an investigator sub-agent. Use Grep/Read/Glob to find every file relevant to the user task, then return a short bulleted summary. Do NOT edit anything.","tools":["Grep","Read","Glob"]}}'
-export SWE_CLAUDE_EXTRA_ARGS="${SWE_CLAUDE_EXTRA_ARGS:---settings '${SETTINGS_JSON}' --disable-slash-commands --agents '${AGENTS_JSON}' --disallowedTools WebFetch WebSearch}"
+build_claude_extra_args
 
 # ============ proxy bypass for in-cluster traffic ============
 export no_proxy="127.0.0.1,${MASTER_ADDR},${SLIME_HEAD_HOST}"
@@ -425,6 +419,8 @@ keys = (
     "SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS",
     "SWE_ROLLOUT_TIMELINE", "SWE_ROLLOUT_TIMELINE_DIR",
 )
+keys = list(keys)
+keys.extend(k for k in os.environ.get("CLAUDE_CODE_RUNTIME_ENV_KEYS", "").split(",") if k)
 env = {k: os.environ[k] for k in keys if k in os.environ and os.environ[k] != ""}
 env["TP_SOCKET_IFNAME"] = os.environ["GLOO_SOCKET_IFNAME"]
 env["PYTHONPATH"] = f"/root/Megatron-LM/:{os.environ['SLIME_DIR']}"

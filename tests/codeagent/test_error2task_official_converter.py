@@ -15,6 +15,15 @@ def test_convert_error2task_handoff_row_to_official_schema(tmp_path):
     tests_dir = handoff / "tasks" / "case_123" / "tests"
     injected_dir = tests_dir / "injected" / "tests"
     injected_dir.mkdir(parents=True)
+    (handoff / "tasks" / "case_123" / "targets.json").write_text(
+        json.dumps(
+            {
+                "fail2pass_targets": ["tests/test_example.py::test_example"],
+                "pass2pass_targets": ["tests/test_example.py::test_existing"],
+            }
+        ),
+        encoding="utf-8",
+    )
     (tests_dir / "test.sh").write_text(
         "#!/bin/bash\n"
         "set -euo pipefail\n"
@@ -74,6 +83,11 @@ def test_convert_error2task_handoff_row_to_official_schema(tmp_path):
     eval_cmd = row["metadata"]["eval_cmd"]
     assert "base64 -d" in eval_cmd
     assert "tar -xzf" in eval_cmd
+    assert "export TESTS_DIR LOGS_DIR TGZ" in eval_cmd
+    assert "TARGETS_B64=" in eval_cmd
+    assert "'f2p': f2p" in eval_cmd
+    assert "'t2p': f2p" in eval_cmd
+    assert "'p2p': p2p" in eval_cmd
     assert "reward.json" in eval_cmd
     assert "SLIME_ERROR2TASK_REWARD_JSON=" in eval_cmd
     assert "overall" in eval_cmd

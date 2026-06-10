@@ -115,6 +115,12 @@ AGS credentials can come from either exported `AGS_SECRET_ID` /
 inside the AGS/SWE-ReX shell before running `claude -p`. Use the `SWE_`-prefixed
 names below to override them from the launcher:
 
+For compact/window and tool-output tuning details, see
+[`CLAUDE_CODE_ENV_VARS.md`](CLAUDE_CODE_ENV_VARS.md).
+New launchers should use official Claude Code env names from
+`.claude_code.env`; the `SWE_`-prefixed names below are kept as compatibility
+fallbacks.
+
 | Env | Default | Meaning |
 | --- | ---: | --- |
 | `SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY` | `1` | Disable local prompt history reads/writes so each trial is clean. |

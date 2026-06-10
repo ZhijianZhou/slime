@@ -46,6 +46,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -307,6 +309,7 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                     swepro=md["swepro"],
                     pre_commands=md["pre_commands"],
                     swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                    swebench=md["swebench"],
                     timeline_session_id=session_id,
                     instance_id=instance_id,
                 )
@@ -326,6 +329,17 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 )
                 timeline.record(session_id, "git_diff_start", instance_id=instance_id, sandbox_id=sandbox_id)
                 diff_text = await sandbox.git_diff(sb, md["workdir"])
+                patch_details = _persist_model_patch(
+                    args=args,
+                    instance_id=instance_id,
+                    session_id=session_id,
+                    rollout_id=sample.rollout_id,
+                    diff_text=diff_text,
+                    claude_details=claude_details,
+                )
+                if claude_details is None:
+                    claude_details = {}
+                claude_details.update(patch_details)
                 timeline.record(
                     session_id,
                     "git_diff_end",
@@ -350,6 +364,16 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 timeline_session_id=session_id,
                 instance_id=instance_id,
             )
+            eval_output_details = _persist_eval_outputs(
+                args=args,
+                instance_id=instance_id,
+                session_id=session_id,
+                rollout_id=sample.rollout_id,
+                reward_details=reward_details,
+                claude_details=claude_details,
+            )
+            if eval_output_details:
+                reward_details.update(eval_output_details)
             timeline.record(
                 session_id,
                 "eval_end",
@@ -453,6 +477,34 @@ def _wrap_f2p_script(script: str | None) -> str | None:
     return f"echo {b64} | base64 -d > /tmp/slime_f2p.py && python /tmp/slime_f2p.py"
 
 
+@lru_cache(maxsize=1)
+def _swebench_eval_cmd_module() -> Any | None:
+    helper = Path(__file__).resolve().parents[1] / "claudecode-ags" / "swebench_eval_cmd.py"
+    try:
+        spec = importlib.util.spec_from_file_location("_slime_swebench_eval_cmd", helper)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        logger.exception("[coding_agent_rl] failed to load SWE-bench eval command helper: %s", helper)
+        return None
+
+
+def _eval_cmd_from_swebench_metadata(swebench: dict[str, Any], fallback: str | None) -> str | None:
+    if not swebench:
+        return fallback
+    module = _swebench_eval_cmd_module()
+    if module is None:
+        return fallback
+    try:
+        return module.eval_cmd_from_swebench_metadata(swebench, fallback or "")
+    except Exception:
+        logger.exception("[coding_agent_rl] failed to build SWE-bench eval_cmd from metadata; using fallback")
+        return fallback
+
+
 def _metadata(sample: Sample) -> dict[str, Any]:
     """Normalize the two dataset schemas (flat vs ``remote_env_info``)."""
     m = sample.metadata or {}
@@ -466,6 +518,8 @@ def _metadata(sample: Sample) -> dict[str, Any]:
     swe_smith_bug_patch = m.get("swe_smith_bug_patch") or rem.get("swe_smith_bug_patch")
     if not swe_smith_bug_patch and (_is_swesmith_data_source(data_source) or _has_source_parquet_pointer(m)):
         swe_smith_bug_patch = _load_swesmith_bug_patch_from_source(m, instance_id=instance_id)
+    fallback_eval_cmd = m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script"))
+    swebench_metadata = swebench_metadata_from_mapping(swebench, instance_id=instance_id)
     return {
         "instance_id": instance_id,
         "image": m.get("image") or rem.get("image_url"),
@@ -477,10 +531,10 @@ def _metadata(sample: Sample) -> dict[str, Any]:
         or swebench.get("language")
         or "",
         "swepro": m.get("swepro"),
-        "eval_cmd": m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script")),
+        "eval_cmd": _eval_cmd_from_swebench_metadata(swebench, fallback_eval_cmd),
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
         "swe_smith_bug_patch": swe_smith_bug_patch,
-        "swebench": swebench_metadata_from_mapping(swebench, instance_id=instance_id),
+        "swebench": swebench_metadata,
         "error2task": error2task,
     }
 
@@ -587,6 +641,17 @@ def _diagnostic_root_from_args(args: Any) -> Path | None:
     return rollout_path.parent / "claude_diagnostics"
 
 
+def _debug_artifact_root_from_args(args: Any, dirname: str) -> Path | None:
+    path_template = getattr(args, "save_debug_rollout_data", None)
+    if not path_template:
+        return None
+    try:
+        rollout_path = Path(str(path_template).format(rollout_id="0"))
+    except Exception:
+        rollout_path = Path(str(path_template))
+    return rollout_path.parent / dirname
+
+
 def _timeline_root_from_args(args: Any) -> Path | None:
     override = os.environ.get("SWE_ROLLOUT_TIMELINE_DIR", "").strip()
     if override:
@@ -604,6 +669,115 @@ def _timeline_root_from_args(args: Any) -> Path | None:
 def _safe_diagnostic_name(value: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_.=-]+", "_", value.strip())
     return name[:180] or secrets.token_hex(8)
+
+
+def _artifact_stem(*, instance_id: str, session_id: str, rollout_id: Any) -> str:
+    rollout_part = f"r{rollout_id}" if rollout_id is not None else "runknown"
+    return "__".join(
+        [
+            _safe_diagnostic_name(instance_id),
+            _safe_diagnostic_name(rollout_part),
+            _safe_diagnostic_name(session_id),
+        ]
+    )
+
+
+def _write_text_artifact(path: Path, text: str) -> dict[str, Any]:
+    data = text.encode("utf-8", errors="replace")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return {
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def _update_claude_diagnostic(claude_details: dict[str, Any] | None, updates: dict[str, Any]) -> None:
+    path = (claude_details or {}).get("claude_diagnostic_path")
+    if not path:
+        return
+    try:
+        diag_path = Path(path)
+        payload = json.loads(diag_path.read_text(encoding="utf-8"))
+        payload.update(updates)
+        tmp = diag_path.with_suffix(diag_path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, diag_path)
+    except Exception:
+        logger.warning("[coding_agent_rl] failed to update claude diagnostic sidecar", exc_info=True)
+
+
+def _persist_model_patch(
+    *,
+    args: Any,
+    instance_id: str,
+    session_id: str,
+    rollout_id: Any,
+    diff_text: str,
+    claude_details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    root = _debug_artifact_root_from_args(args, "generated_patches")
+    data = diff_text.encode("utf-8", errors="replace")
+    details: dict[str, Any] = {
+        "model_patch_bytes": len(data),
+        "model_patch_sha256": hashlib.sha256(data).hexdigest(),
+    }
+    if root is None:
+        return details
+
+    path = root / f"{_artifact_stem(instance_id=instance_id, session_id=session_id, rollout_id=rollout_id)}.patch"
+    stats = _write_text_artifact(path, diff_text)
+    details.update(
+        {
+            "model_patch_path": str(path),
+            "model_patch_bytes": stats["bytes"],
+            "model_patch_sha256": stats["sha256"],
+        }
+    )
+    _update_claude_diagnostic(claude_details, details)
+    return details
+
+
+def _persist_eval_outputs(
+    *,
+    args: Any,
+    instance_id: str,
+    session_id: str,
+    rollout_id: Any,
+    reward_details: dict[str, Any],
+    claude_details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    stdout = reward_details.pop("_eval_stdout", None)
+    stderr = reward_details.pop("_eval_stderr", None)
+    if stdout is None and stderr is None:
+        return {}
+
+    root = _debug_artifact_root_from_args(args, "eval_outputs")
+    if root is None:
+        return {}
+
+    stem = _artifact_stem(instance_id=instance_id, session_id=session_id, rollout_id=rollout_id)
+    details: dict[str, Any] = {}
+    stdout_stats = _write_text_artifact(root / f"{stem}.stdout.txt", stdout or "")
+    details.update(
+        {
+            "eval_stdout_path": str(root / f"{stem}.stdout.txt"),
+            "eval_stdout_bytes": stdout_stats["bytes"],
+            "eval_stdout_sha256": stdout_stats["sha256"],
+        }
+    )
+    stderr_stats = _write_text_artifact(root / f"{stem}.stderr.txt", stderr or "")
+    details.update(
+        {
+            "eval_stderr_path": str(root / f"{stem}.stderr.txt"),
+            "eval_stderr_bytes": stderr_stats["bytes"],
+            "eval_stderr_sha256": stderr_stats["sha256"],
+        }
+    )
+    _update_claude_diagnostic(claude_details, details)
+    return details
 
 
 def _persist_claude_diagnostic(
@@ -665,18 +839,7 @@ def _record_exception_in_diagnostic(
     claude_details: dict[str, Any] | None,
     exception_details: dict[str, Any],
 ) -> None:
-    path = (claude_details or {}).get("claude_diagnostic_path")
-    if not path:
-        return
-    try:
-        diag_path = Path(path)
-        payload = json.loads(diag_path.read_text(encoding="utf-8"))
-        payload["rollout_exception"] = exception_details
-        tmp = diag_path.with_suffix(diag_path.suffix + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, diag_path)
-    except Exception:
-        logger.warning("[coding_agent_rl] failed to update claude diagnostic with rollout exception", exc_info=True)
+    _update_claude_diagnostic(claude_details, {"rollout_exception": exception_details})
 
 
 def _abort(sample: Sample, reason: str, *, metadata: dict[str, Any] | None = None) -> Sample:

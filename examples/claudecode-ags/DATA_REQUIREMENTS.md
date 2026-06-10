@@ -119,11 +119,13 @@ The reference `eval_cmd` follows this pattern:
 set -e;
 printf %s <test_patch_b64> | base64 -d > /tmp/swe_test.patch;
 git apply --whitespace=nowarn /tmp/swe_test.patch;
-python -m pytest -q <FAIL_TO_PASS tests> <PASS_TO_PASS tests>
+python -m pytest -vv <FAIL_TO_PASS tests> <PASS_TO_PASS tests>
 ```
 
 For Django tasks, the verifier may rebuild the command to use Django's test
-runner instead of raw pytest node ids. For other repos, the verifier can scope
+runner instead of raw pytest node ids. For pytest-based repos, commands must use
+verbose output (`-v`/`-vv`) so SWE-bench log parsers can see per-test node ids
+and map results back to F2P/P2P tests. For other repos, the verifier can scope
 pytest commands using `fail_to_pass`, `pass_to_pass`, and files from
 `test_patch_b64`.
 

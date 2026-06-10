@@ -5,6 +5,7 @@ import argparse
 import html
 import json
 import statistics
+from datetime import datetime
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -203,6 +204,14 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
       min-height: 32px;
       border-bottom: 1px solid #eef1f5;
     }}
+    .gantt-axis {{
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: #ffffff;
+      min-height: 40px;
+      border-bottom: 1px solid var(--line);
+    }}
     .gantt-label {{
       padding: 7px 10px;
       overflow: hidden;
@@ -216,6 +225,21 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
       min-height: 32px;
       background-image: linear-gradient(to right, rgba(0,0,0,.06) 1px, transparent 1px);
       background-size: 10% 100%;
+    }}
+    .tick {{
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      border-left: 1px solid #cfd6e1;
+      color: var(--muted);
+      font-size: 11px;
+      padding-left: 4px;
+      white-space: nowrap;
+    }}
+    .tick span {{
+      position: absolute;
+      top: 5px;
+      transform: translateX(-1px);
     }}
     .bar {{
       position: absolute;
@@ -270,9 +294,13 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
     <h2>Per-Rollout Gantt</h2>
     <div class="toolbar">
       <input id="filter" placeholder="Filter session or instance">
+      <select id="time-mode">
+        <option value="wall">Wall clock absolute time</option>
+        <option value="elapsed">Elapsed since first event</option>
+      </select>
       <select id="sort">
-        <option value="total">Sort by total duration</option>
         <option value="start">Sort by start time</option>
+        <option value="total">Sort by total duration</option>
         <option value="sglang_generate">Sort by sglang time</option>
         <option value="ags_exec">Sort by AGS exec time</option>
         <option value="sandbox_boot">Sort by sandbox boot time</option>
@@ -299,6 +327,7 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
     }};
     const data = window.TIMELINE_REPORT;
     const fmt = (n) => Number.isFinite(n) ? n.toFixed(n >= 10 ? 1 : 2) + 's' : '-';
+    const fmtClock = (t) => Number.isFinite(t) ? new Date(t * 1000).toISOString().slice(11, 19) : '-';
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
     document.getElementById('subtitle').textContent = data.timeline_dir;
 
@@ -338,15 +367,38 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
         .reduce((sum, span) => sum + (span.duration || 0), 0);
     }}
 
+    function timeBounds(mode) {{
+      if (mode === 'wall' && Number.isFinite(data.summary.ts_min) && Number.isFinite(data.summary.ts_max)) {{
+        return {{ min: data.summary.ts_min, max: data.summary.ts_max, keyStart: 'start_ts', keyEnd: 'end_ts', markerKey: 'ts' }};
+      }}
+      return {{ min: data.summary.time_min ?? 0, max: data.summary.time_max ?? 1, keyStart: 'start', keyEnd: 'end', markerKey: 'monotonic' }};
+    }}
+
+    function timeLabel(t, mode, min) {{
+      return mode === 'wall' ? fmtClock(t) : fmt(t - min);
+    }}
+
+    function renderAxis(min, max, mode) {{
+      const width = Math.max(max - min, 1);
+      const ticks = [];
+      for (let i = 0; i <= 10; i++) {{
+        const t = min + width * (i / 10);
+        ticks.push(`<div class="tick" style="left:${{i * 10}}%"><span>${{esc(timeLabel(t, mode, min))}}</span></div>`);
+      }}
+      return `<div class="gantt-row gantt-axis"><div class="gantt-label">${{mode === 'wall' ? 'absolute time (UTC)' : 'elapsed time'}}</div><div class="gantt-track">${{ticks.join('')}}</div></div>`;
+    }}
+
     function renderGantt() {{
       const filter = document.getElementById('filter').value.toLowerCase();
       const sort = document.getElementById('sort').value;
-      const min = data.summary.time_min ?? 0;
-      const max = data.summary.time_max ?? min + 1;
+      const mode = document.getElementById('time-mode').value;
+      const bounds = timeBounds(mode);
+      const min = bounds.min;
+      const max = bounds.max;
       const width = Math.max(max - min, 1);
       let sessions = data.sessions.filter(s => `${{s.session_id}} ${{s.instance_id || ''}}`.toLowerCase().includes(filter));
       sessions = sessions.slice().sort((a, b) => {{
-        if (sort === 'start') return a.start - b.start;
+        if (sort === 'start') return (a[bounds.keyStart] ?? a.start) - (b[bounds.keyStart] ?? b.start);
         if (sort === 'total') return (b.duration || 0) - (a.duration || 0);
         return sessionDurationByKind(b.session_id, sort) - sessionDurationByKind(a.session_id, sort);
       }});
@@ -360,20 +412,25 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
         if (!markersBySession.has(marker.session_id)) markersBySession.set(marker.session_id, []);
         markersBySession.get(marker.session_id).push(marker);
       }}
-      document.getElementById('gantt').innerHTML = sessions.map(session => {{
+      const rows = sessions.map(session => {{
         const bars = (spansBySession.get(session.session_id) || []).map(span => {{
-          const left = ((span.start - min) / width) * 100;
-          const barWidth = Math.max((span.duration / width) * 100, 0.15);
-          const title = `${{span.kind}} ${{fmt(span.duration)}}\\n${{span.session_id}}\\n${{span.instance_id || ''}}\\n${{span.error_event || ''}}`;
+          const spanStart = span[bounds.keyStart] ?? span.start;
+          const spanEnd = span[bounds.keyEnd] ?? span.end;
+          const left = ((spanStart - min) / width) * 100;
+          const barWidth = Math.max(((spanEnd - spanStart) / width) * 100, 0.15);
+          const title = `${{span.kind}} ${{fmt(span.duration)}}\\n${{timeLabel(spanStart, mode, min)}} -> ${{timeLabel(spanEnd, mode, min)}}\\n${{span.session_id}}\\n${{span.instance_id || ''}}\\n${{span.error_event || ''}}`;
           return `<div class="bar" title="${{esc(title)}}" style="left:${{left}}%;width:${{barWidth}}%;background:${{COLORS[span.kind] || '#667085'}}"></div>`;
         }).join('');
         const marks = (markersBySession.get(session.session_id) || []).map(marker => {{
-          const left = ((marker.monotonic - min) / width) * 100;
+          const markerTime = marker[bounds.markerKey] ?? marker.monotonic;
+          const left = ((markerTime - min) / width) * 100;
           return `<div class="marker" title="${{esc(marker.event + '\\n' + (marker.reason || marker.error_type || marker.url || ''))}}" style="left:${{left}}%"></div>`;
         }).join('');
-        const label = `${{session.instance_id || session.session_id}} · ${{fmt(session.duration)}}`;
+        const sessionStart = session[bounds.keyStart] ?? session.start;
+        const label = `${{session.instance_id || session.session_id}} · ${{timeLabel(sessionStart, mode, min)}} · ${{fmt(session.duration)}}`;
         return `<div class="gantt-row"><div class="gantt-label" title="${{esc(session.session_id)}}">${{esc(label)}}</div><div class="gantt-track">${{bars}}${{marks}}</div></div>`;
-      }}).join('');
+      }});
+      document.getElementById('gantt').innerHTML = renderAxis(min, max, mode) + rows.join('');
     }}
 
     function renderMarkers() {{
@@ -429,6 +486,7 @@ def render_html(report: TimelineReport, title: str = "Rollout Timeline Report") 
     drawConcurrency();
     document.getElementById('filter').addEventListener('input', renderGantt);
     document.getElementById('sort').addEventListener('change', renderGantt);
+    document.getElementById('time-mode').addEventListener('change', renderGantt);
   </script>
 </body>
 </html>
@@ -468,15 +526,22 @@ def _summarize_session(path: Path, events: list[dict[str, Any]]) -> dict[str, An
     instance_id = _first_field(events, "instance_id")
     start = float(first.get("monotonic", 0.0))
     end = float(last.get("monotonic", start))
+    start_ts = float(first.get("ts", 0.0) or 0.0)
+    end_ts = float(last.get("ts", start_ts) or start_ts)
     rollout_end = _last_event(events, {"rollout_end", "rollout_abort"})
     if rollout_end is not None:
         end = float(rollout_end.get("monotonic", end))
+        end_ts = float(rollout_end.get("ts", end_ts) or end_ts)
     return {
         "session_id": session_id,
         "instance_id": instance_id,
         "path": str(path),
         "start": start,
         "end": end,
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "start_iso": _iso_utc(start_ts),
+        "end_iso": _iso_utc(end_ts),
         "duration": max(end - start, 0.0),
         "aborted": any(event.get("event") == "rollout_abort" for event in events),
         "is_solved": _first_field(events, "is_solved"),
@@ -517,12 +582,18 @@ def _make_span(
 ) -> dict[str, Any]:
     start = float(start_event.get("monotonic", 0.0))
     end = float(end_event.get("monotonic", start))
+    start_ts = float(start_event.get("ts", 0.0) or 0.0)
+    end_ts = float(end_event.get("ts", start_ts) or start_ts)
     span = {
         "session_id": session["session_id"],
         "instance_id": session.get("instance_id"),
         "kind": kind,
         "start": start,
         "end": end,
+        "start_ts": start_ts,
+        "end_ts": end_ts,
+        "start_iso": _iso_utc(start_ts),
+        "end_iso": _iso_utc(end_ts),
         "duration": max(end - start, 0.0),
         "start_event": start_event.get("event"),
         "end_event": end_event.get("event"),
@@ -555,6 +626,7 @@ def _make_marker(session: dict[str, Any], event: dict[str, Any]) -> dict[str, An
         "instance_id": session.get("instance_id"),
         "event": event.get("event"),
         "monotonic": float(event.get("monotonic", 0.0)),
+        "ts": float(event.get("ts", 0.0) or 0.0),
     }
     for key in ("reason", "error_type", "status", "url", "cmd_preview", "prompt_tokens", "sandbox_id"):
         if event.get(key) is not None:
@@ -573,6 +645,9 @@ def _build_summary(
         duration_by_kind[kind] = _duration_stats(values)
 
     all_times = [item["start"] for item in sessions] + [item["end"] for item in sessions]
+    all_ts = [item["start_ts"] for item in sessions if item.get("start_ts")] + [
+        item["end_ts"] for item in sessions if item.get("end_ts")
+    ]
     marker_counter = Counter(marker["event"] for marker in markers)
     return {
         "sessions": len(sessions),
@@ -586,6 +661,10 @@ def _build_summary(
         ),
         "time_min": min(all_times) if all_times else 0.0,
         "time_max": max(all_times) if all_times else 1.0,
+        "ts_min": min(all_ts) if all_ts else 0.0,
+        "ts_max": max(all_ts) if all_ts else 1.0,
+        "ts_min_iso": _iso_utc(min(all_ts)) if all_ts else "",
+        "ts_max_iso": _iso_utc(max(all_ts)) if all_ts else "",
         "duration_by_kind": duration_by_kind,
         "markers_by_event": dict(marker_counter),
     }
@@ -649,6 +728,12 @@ def _last_event(events: list[dict[str, Any]], names: set[str]) -> Optional[dict[
         if event.get("event") in names:
             return event
     return None
+
+
+def _iso_utc(ts: float) -> str:
+    if not ts:
+        return ""
+    return datetime.utcfromtimestamp(ts).isoformat(timespec="milliseconds") + "Z"
 
 
 def _parse_args() -> argparse.Namespace:

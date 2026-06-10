@@ -7,6 +7,16 @@ from typing import Any
 
 
 _TEST_ID_TIMING_SUFFIX_RE = re.compile(r"\s*\[\s*\d+(?:\.\d+)?\s*(?:ms|s)\s*\]\s*$", re.IGNORECASE)
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PYTEST_PROGRESS_SUFFIX_RE = re.compile(r"\s+\[\s*\d+%\]\s*$", re.MULTILINE)
+_PYTEST_STATUS_VALUES = ("FAILED", "PASSED", "SKIPPED", "ERROR", "XFAIL")
+_PYTEST_STATUS_PATTERN = "|".join(_PYTEST_STATUS_VALUES)
+_SWE_PYTEST_STATUS_FIRST_RE = re.compile(
+    rf"^\s*(?P<status>{_PYTEST_STATUS_PATTERN})\s+(?P<test_id>.+?)\s*$"
+)
+_SWE_PYTEST_NODEID_FIRST_RE = re.compile(
+    rf"^\s*(?P<test_id>.+?)\s+(?P<status>{_PYTEST_STATUS_PATTERN})(?:\s+.*)?$"
+)
 _PASS_STATUSES = {"PASSED", "XFAIL"}
 
 
@@ -62,6 +72,45 @@ def reward_compatible_tests_report(
         "FAIL_TO_PASS": _reward_bucket_report(status_map, fail_to_pass),
         "PASS_TO_PASS": _reward_bucket_report(status_map, pass_to_pass),
     }
+
+
+def _normalize_parser_log(log: str) -> str:
+    log = _ANSI_ESCAPE_RE.sub("", log)
+    return _PYTEST_PROGRESS_SUFFIX_RE.sub("", log)
+
+
+def _looks_like_swe_pytest_test_id(test_id: str) -> bool:
+    return "::" in test_id or bool(re.search(r"(^|/)[^/\s]+\.py(?::|$)", test_id))
+
+
+def _clean_swe_pytest_test_id(test_id: str) -> str:
+    return test_id.split(" - ", 1)[0].strip()
+
+
+def _parse_swe_style_pytest_log(log: str) -> dict[str, str]:
+    status_map: dict[str, str] = {}
+    for line in log.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = _SWE_PYTEST_STATUS_FIRST_RE.match(line)
+        if match is None:
+            match = _SWE_PYTEST_NODEID_FIRST_RE.match(line)
+        if match is None:
+            continue
+        test_id = _clean_swe_pytest_test_id(match.group("test_id"))
+        if _looks_like_swe_pytest_test_id(test_id):
+            status_map[test_id] = match.group("status")
+    return status_map
+
+
+def _merge_swe_style_pytest_statuses(status_map: dict[str, str], parser_log: str) -> bool:
+    merged = False
+    for test_id, status in _parse_swe_style_pytest_log(parser_log).items():
+        if test_id not in status_map:
+            status_map[test_id] = status
+            merged = True
+    return merged
 
 
 def _f2p_pass_threshold() -> float:
@@ -123,7 +172,15 @@ def grade_swebench_eval(
         FAIL_TO_PASS=fail_to_pass,
         PASS_TO_PASS=pass_to_pass,
     )
-    status_map = parser("\n".join([stdout or "", stderr or ""]), test_spec)
+    parser_log = _normalize_parser_log("\n".join([stdout or "", stderr or ""]))
+    status_map = parser(parser_log, test_spec)
+    parser_name = getattr(parser, "__name__", str(parser))
+    # SWE-style rollout commands emit parser-visible pytest node ids in both
+    # "PASSED path::test" and "path::test PASSED" forms. Merge this normalized
+    # view after the repo-specific parser so special parsers can still own their
+    # bespoke formats and failure details.
+    if _merge_swe_style_pytest_statuses(status_map, parser_log):
+        parser_name = f"{parser_name}+swe_pytest"
     gold_results = {
         FAIL_TO_PASS: fail_to_pass,
         PASS_TO_PASS: pass_to_pass,
@@ -142,6 +199,5 @@ def grade_swebench_eval(
         "status_map": status_map,
         "tests_status": report,
         "reward_tests_status": reward_report,
-        "parser": getattr(parser, "__name__", str(parser)),
+        "parser": parser_name,
     }
-

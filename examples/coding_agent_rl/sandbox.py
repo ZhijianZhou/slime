@@ -73,6 +73,8 @@ CLAUDE_CODE_ENV_PASSTHROUGH = (
     "CLAUDE_CODE_DISABLE_THINKING",
     "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
     "CLAUDE_CODE_MAX_RETRIES",
+    "TASK_MAX_OUTPUT_LENGTH",
+    "MAX_MCP_OUTPUT_TOKENS",
     "MAX_THINKING_TOKENS",
     "ANTHROPIC_CUSTOM_HEADERS",
 )
@@ -240,6 +242,30 @@ def _eval_cmd_script_body(workdir: str, cmd: str, language: str = "") -> str:
         f"{_testbed_conda_activation_script()}"
         f"{_package_mirror_lines(language)}"
         f"{cmd}\n"
+    )
+
+
+def _swebench_metadata_compat_commands(swebench: dict | None) -> str:
+    if not swebench:
+        return ""
+    repo = str(swebench.get("repo") or "").strip()
+    if repo != "sphinx-doc/sphinx":
+        return ""
+
+    version = str(swebench.get("version") or "").strip()
+    if version:
+        try:
+            major = int(version.split(".", 1)[0])
+        except ValueError:
+            major = 0
+        if major >= 5:
+            return ""
+
+    return (
+        "# [swebench-compat] legacy sphinx metadata parser\n"
+        f"{_testbed_conda_activation_script()}"
+        f"{_package_mirror_lines('python')}"
+        "python -m pip install 'pip<24' 'setuptools<58' 'packaging<22'\n"
     )
 
 
@@ -500,6 +526,7 @@ async def initialize_swe_workspace(
     swepro: dict | None = None,
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
+    swebench: dict | None = None,
     setup_swepro_assets: bool = False,
     timeline_session_id: str | None = None,
     instance_id: str = "",
@@ -521,6 +548,27 @@ async def initialize_swe_workspace(
     )
     try:
         await ensure_agent_user(sb, workdir)
+        compat_commands = _swebench_metadata_compat_commands(swebench)
+        if compat_commands:
+            timeline.record(
+                timeline_session_id,
+                f"{phase}_swebench_compat_start",
+                instance_id=instance_id,
+                sandbox_id=sandbox_id,
+                repo=str(swebench.get("repo") or ""),
+                version=str(swebench.get("version") or ""),
+                contains_pip=True,
+            )
+            await apply_pre_commands(sb, workdir, compat_commands)
+            timeline.record(
+                timeline_session_id,
+                f"{phase}_swebench_compat_end",
+                instance_id=instance_id,
+                sandbox_id=sandbox_id,
+                repo=str(swebench.get("repo") or ""),
+                version=str(swebench.get("version") or ""),
+                contains_pip=True,
+            )
         if swepro:
             if setup_swepro_assets:
                 timeline.record(
@@ -622,6 +670,7 @@ async def run_claude_code(
     swepro: dict | None = None,
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
+    swebench: dict | None = None,
     prompt: str | None = None,
     timeline_session_id: str | None = None,
     instance_id: str = "",
@@ -633,6 +682,7 @@ async def run_claude_code(
         swepro=swepro,
         pre_commands=pre_commands,
         swe_smith_bug_patch=swe_smith_bug_patch,
+        swebench=swebench,
         timeline_session_id=timeline_session_id,
         instance_id=instance_id,
         phase="workspace",
@@ -750,7 +800,7 @@ async def _spawn_claude_code(
 async def git_diff(sb: Sandbox, workdir: str) -> str:
     cmd = (
         f"cd {workdir} && git add -N . && "
-        f"git diff -- . ':(exclude)PROBLEM_STATEMENT.md' "
+        f"git diff --binary -- . ':(exclude)PROBLEM_STATEMENT.md' "
         f"':(exclude)claude_code_trajectory.jsonl' "
         f"':(exclude).cagent_done' ':(exclude).cagent_run.sh'"
     )
@@ -827,6 +877,7 @@ async def evaluate_with_details(
             swepro=swepro,
             pre_commands=pre_commands,
             swe_smith_bug_patch=swe_smith_bug_patch,
+            swebench=swebench,
             setup_swepro_assets=True,
             timeline_session_id=timeline_session_id,
             instance_id=instance_id,
@@ -843,7 +894,10 @@ async def evaluate_with_details(
             r, s = await _run_swepro(ev, workdir, swepro, timeout_sec)
             return r, s, True, {}
         r, s, out, err = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec, language=language)
-        details: dict = {}
+        details: dict = {
+            "_eval_stdout": out,
+            "_eval_stderr": err,
+        }
         if swebench:
             grade = grade_swebench_eval(
                 repo=str(swebench.get("repo") or ""),

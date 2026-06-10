@@ -78,6 +78,17 @@ def test_testbed_conda_activation_does_not_shadow_active_env():
     )
 
 
+def test_swebench_metadata_compat_commands_scope_legacy_sphinx_only():
+    cmd = sandbox_mod._swebench_metadata_compat_commands({"repo": "sphinx-doc/sphinx", "version": "4.3"})
+
+    assert "conda activate testbed" in cmd
+    assert "# [swe-mirror] python: configure pip mirror" in cmd
+    assert "setuptools<58" in cmd
+    assert "packaging<22" in cmd
+    assert sandbox_mod._swebench_metadata_compat_commands({"repo": "django/django", "version": "4.2"}) == ""
+    assert sandbox_mod._swebench_metadata_compat_commands({"repo": "sphinx-doc/sphinx", "version": "5.0"}) == ""
+
+
 class FakeSandbox:
     def __init__(self):
         self.exec_calls = []
@@ -221,6 +232,35 @@ async def test_initialize_swe_workspace_records_pip_pre_commands_timeline(tmp_pa
         assert by_name["workspace_init_end"]["initialized"] is True
     finally:
         timeline.configure(None)
+
+
+@pytest.mark.anyio
+async def test_initialize_swe_workspace_pins_legacy_sphinx_toolchain_before_pre_commands(monkeypatch):
+    sb = FakeSandbox()
+    events = []
+
+    async def fake_ensure_agent_user(_sb, workdir):
+        events.append(("ensure", workdir))
+
+    async def fake_pre(_sb, workdir, pre):
+        events.append(("pre", workdir, pre))
+
+    monkeypatch.setattr(sandbox_mod, "ensure_agent_user", fake_ensure_agent_user)
+    monkeypatch.setattr(sandbox_mod, "apply_pre_commands", fake_pre)
+
+    initialized = await initialize_swe_workspace(
+        sb,
+        workdir="/testbed",
+        pre_commands="python -m pip install -e .",
+        swebench={"repo": "sphinx-doc/sphinx", "version": "4.3"},
+    )
+
+    assert initialized is True
+    assert events[0] == ("ensure", "/testbed")
+    assert events[1][0] == "pre"
+    assert "setuptools<58" in events[1][2]
+    assert "packaging<22" in events[1][2]
+    assert events[2] == ("pre", "/testbed", "python -m pip install -e .")
 
 
 @pytest.mark.anyio
