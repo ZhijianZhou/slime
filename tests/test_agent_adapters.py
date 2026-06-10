@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from slime.agent.adapters import anthropic, openai
-from slime.agent.adapters.common import SGLANG_URL_KEY
+from slime.agent.adapters.common import SGLANG_URL_KEY, shutdown_session_tasks
+from slime.agent import timeline
 from slime.agent.trajectory import TurnRecord
 
 
@@ -44,8 +46,9 @@ class ScriptedTokenizer(ToyTokenizer):
 
 
 class FakeSGLang:
-    def __init__(self, turns: list[list[tuple[float, int]]]) -> None:
+    def __init__(self, turns: list[list[tuple[float, int]]], extra_meta: dict | None = None) -> None:
         self.turns = [list(turn) for turn in turns]
+        self.extra_meta = extra_meta or {}
         self.requests: list[dict] = []
         self.routing_keys: list[str | None] = []
 
@@ -59,6 +62,7 @@ class FakeSGLang:
                 "meta_info": {
                     "output_token_logprobs": output_token_logprobs,
                     "finish_reason": {"type": "stop"},
+                    **self.extra_meta,
                 }
             }
         )
@@ -122,6 +126,51 @@ def test_session_id_comes_from_protocol_fields_not_custom_header():
         )
         == "bearer-session"
     )
+
+
+@pytest.mark.unit
+def test_anthropic_adapter_accepts_alb_health_path():
+    adapter = anthropic.AnthropicAdapter(tokenizer=ToyTokenizer(), sglang_url="http://unused")
+    paths = {resource.canonical for resource in adapter.app.router.resources()}
+
+    assert "/health" in paths
+    assert "/healthz" in paths
+
+
+@pytest.mark.unit
+@pytest.mark.anyio
+async def test_shutdown_session_tasks_ignores_tasks_owned_by_another_loop():
+    sid = "cross-loop"
+    closed: set[str] = set()
+    foreign_loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    holder: dict[str, asyncio.Task] = {}
+
+    def run_foreign_loop() -> None:
+        asyncio.set_event_loop(foreign_loop)
+        holder["task"] = foreign_loop.create_task(asyncio.sleep(60))
+        ready.set()
+        foreign_loop.run_forever()
+        pending = [task for task in asyncio.all_tasks(foreign_loop) if not task.done()]
+        for task in pending:
+            task.cancel()
+        foreign_loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        foreign_loop.close()
+
+    thread = threading.Thread(target=run_foreign_loop)
+    thread.start()
+    assert ready.wait(timeout=2)
+    foreign_task = holder["task"]
+    inflight = {sid: {foreign_task}}
+
+    try:
+        await shutdown_session_tasks(sid, closed, inflight, wait_timeout=0)
+    finally:
+        foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+        thread.join(timeout=2)
+
+    assert sid in closed
+    assert sid not in inflight
 
 
 @pytest.mark.unit
@@ -537,6 +586,128 @@ def test_anthropic_messages_endpoint_returns_non_stream_json_and_records_segment
 
 
 @pytest.mark.unit
+def test_anthropic_messages_records_adapter_and_sglang_timeline(tmp_path, monkeypatch):
+    async def run_case():
+        monkeypatch.setenv("SWE_ROLLOUT_TIMELINE", "1")
+        timeline.configure(tmp_path)
+        upstream = FakeSGLang(
+            [[(-0.58, 581)]],
+            extra_meta={
+                "prompt_tokens": 2,
+                "completion_tokens": 1,
+                "cached_tokens": 7,
+                "queue_time": 0.25,
+                "decode_throughput": 12.5,
+                "pd_prefill_forward_duration": 0.125,
+                "pd_decode_forward_duration": None,
+            },
+        )
+        upstream_app = web.Application()
+        upstream_app.router.add_post("/generate", upstream.handle_generate)
+        upstream_server = TestServer(upstream_app)
+        await upstream_server.start_server()
+
+        tokenizer = ToyTokenizer({(581,): "plain response"})
+        adapter = anthropic.AnthropicAdapter(
+            tokenizer=tokenizer,
+            sglang_url=str(upstream_server.make_url("")).rstrip("/"),
+        )
+        adapter.open_session("sid-anthropic-timeline", sampling_defaults={"max_new_tokens": 8})
+        client = TestClient(TestServer(adapter.app))
+        await client.start_server()
+        try:
+            resp = await client.post(
+                "/v1/messages",
+                headers={"Authorization": "Bearer sid-anthropic-timeline"},
+                json={
+                    "model": "actor",
+                    "max_tokens": 4,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "solve"}]}],
+                },
+            )
+            await resp.json()
+            await adapter.finish_session("sid-anthropic-timeline")
+        finally:
+            await client.close()
+            await upstream_server.close()
+            timeline.configure(None)
+
+    asyncio.run(run_case())
+
+    [path] = list(tmp_path.glob("*.jsonl"))
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    event_names = [event["event"] for event in events]
+    assert event_names == [
+        "adapter_request_start",
+        "sglang_generate_start",
+        "sglang_generate_end",
+        "adapter_request_end",
+    ]
+    assert events[0]["path"] == "/v1/messages"
+    assert events[1]["input_tokens"] == 2
+    assert events[2]["output_tokens"] == 1
+    assert events[2]["prompt_tokens"] == 2
+    assert events[2]["completion_tokens"] == 1
+    assert events[2]["cached_tokens"] == 7
+    assert events[2]["queue_time"] == 0.25
+    assert events[2]["decode_throughput"] == 12.5
+    assert events[2]["pd_prefill_forward_duration"] == 0.125
+    assert "pd_decode_forward_duration" not in events[2]
+    assert events[2]["http_total_duration_sec"] >= 0
+    assert events[3]["input_tokens"] == 2
+    assert events[3]["output_tokens"] == 1
+
+
+@pytest.mark.unit
+def test_anthropic_sampling_overrides_clobber_claude_code_body_params():
+    async def run_case():
+        upstream = FakeSGLang([[(-0.58, 581)]])
+        upstream_app = web.Application()
+        upstream_app.router.add_post("/generate", upstream.handle_generate)
+        upstream_server = TestServer(upstream_app)
+        await upstream_server.start_server()
+
+        tokenizer = ToyTokenizer({(581,): "plain response"})
+        adapter = anthropic.AnthropicAdapter(
+            tokenizer=tokenizer,
+            sglang_url=str(upstream_server.make_url("")).rstrip("/"),
+        )
+        adapter.open_session(
+            "sid-anthropic-profile",
+            sampling_defaults={"temperature": 1.0, "top_p": 1.0, "top_k": -1, "max_new_tokens": 99},
+            sampling_overrides={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+        )
+        client = TestClient(TestServer(adapter.app))
+        await client.start_server()
+        try:
+            resp = await client.post(
+                "/v1/messages",
+                headers={"Authorization": "Bearer sid-anthropic-profile"},
+                json={
+                    "model": "actor",
+                    "max_tokens": 5,
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    "top_k": -1,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "solve"}]}],
+                },
+            )
+            await resp.json()
+        finally:
+            await client.close()
+            await upstream_server.close()
+
+        sp = upstream.requests[0]["sampling_params"]
+        assert resp.status == 200
+        assert sp["max_new_tokens"] == 5
+        assert sp["temperature"] == 0.6
+        assert sp["top_p"] == 0.95
+        assert sp["top_k"] == 20
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.unit
 def test_anthropic_messages_endpoint_streams_blocks_and_records_segments(monkeypatch):
     async def fake_generate(prompt_ids, session, body, app, **kwargs):
         return TurnRecord(prompt_ids=list(prompt_ids), output_ids=[601], finish_reason="stop", output_log_probs=[-0.6])
@@ -595,6 +766,75 @@ def test_anthropic_messages_endpoint_streams_blocks_and_records_segments(monkeyp
         assert segments[0].loss_mask == [1]
 
     asyncio.run(run_case())
+
+
+@pytest.mark.unit
+def test_anthropic_translate_strips_claude_code_billing_header():
+    translated = anthropic._translate_anthropic(
+        [{"role": "user", "content": "hi"}],
+        "x-anthropic-billing-header: cch=abc123;\nYou are useful.",
+    )
+
+    assert translated[0] == {"role": "system", "content": "You are useful."}
+    assert translated[1] == {"role": "user", "content": "hi"}
+
+
+@pytest.mark.unit
+def test_anthropic_translate_replays_thinking_blocks_as_original_orphan_think_prefix():
+    translated = anthropic._translate_anthropic(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Plan first."},
+                    {"type": "text", "text": "Now answer."},
+                ],
+            }
+        ],
+        None,
+    )
+
+    assert translated == [{"role": "assistant", "content": "Plan first.\n</think>\n\nNow answer."}]
+
+
+@pytest.mark.unit
+def test_anthropic_translate_repairs_claude_code_tool_use_replay(monkeypatch):
+    monkeypatch.setenv("RECORDER_CC_BASH_PREFIX", "cd /testbed && ")
+
+    translated = anthropic._translate_anthropic(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_edit",
+                        "name": "Edit",
+                        "input": {"file_path": "a.py", "old_string": "x", "new_string": "y", "replace_all": False},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_bash",
+                        "name": "Bash",
+                        "input": {"command": "pytest -q"},
+                    },
+                ],
+            }
+        ],
+        None,
+    )
+
+    calls = translated[0]["tool_calls"]
+    assert calls[0] == {
+        "id": "toolu_edit",
+        "type": "function",
+        "function": {
+            "name": "Edit",
+            "arguments": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+        },
+    }
+    assert calls[1]["id"] == "toolu_bash"
+    assert calls[1]["function"]["arguments"] == {"command": "cd /testbed && pytest -q"}
 
 
 @pytest.mark.unit

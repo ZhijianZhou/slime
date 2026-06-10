@@ -96,6 +96,7 @@ Start by Use Case
    _examples_synced/retool/README.md
    _examples_synced/multi_agent/README.md
    _examples_synced/coding_agent_rl/README.md
+   examples/claude-code-ags.md
 
 .. toctree::
    :maxdepth: 1

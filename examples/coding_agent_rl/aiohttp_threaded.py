@@ -35,6 +35,15 @@ class AppHandle:
         self.thread.join(timeout=5)
 
 
+def _new_thread_loop() -> asyncio.AbstractEventLoop:
+    # Ray/SGLang containers may install uvloop globally. The adapter shim runs
+    # in a daemon thread with many client disconnects; using the stdlib selector
+    # loop avoids libuv aborts that would kill the whole RolloutManager actor.
+    if hasattr(asyncio, "SelectorEventLoop"):
+        return asyncio.SelectorEventLoop()
+    return asyncio.new_event_loop()
+
+
 def run_app_in_thread(
     app: web.Application,
     *,
@@ -55,7 +64,7 @@ def run_app_in_thread(
     box: dict[str, Any] = {}
 
     def _run() -> None:
-        loop = asyncio.new_event_loop()
+        loop = _new_thread_loop()
         asyncio.set_event_loop(loop)
         try:
             runner = web.AppRunner(app, **(runner_kwargs or {}))
@@ -75,6 +84,8 @@ def run_app_in_thread(
             err_box.append(e)
             started.set()
             raise
+        finally:
+            loop.close()
 
     thread = threading.Thread(target=_run, name=thread_name, daemon=True)
     thread.start()

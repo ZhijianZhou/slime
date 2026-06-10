@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from slime.utils.dp_schedule import build_dp_schedule
+from slime.utils.dp_schedule import build_dp_schedule, pad_train_data_to_global_batch
 
 
 NUM_GPUS = 0
@@ -285,6 +285,54 @@ def test_rejects_when_fewer_rollouts_than_gbs():
     tp = make_tp(dp_size=1)
     with pytest.raises(AssertionError, match="num_rollouts"):
         build_dp_schedule(args, tp, [3] * 6, global_batch_size=4, rollout_indices=[0, 0, 1, 1, 2, 2])
+
+
+@pytest.mark.unit
+def test_pad_train_data_to_global_batch_adds_zero_loss_rollouts():
+    """Timeout-missing rollouts can be padded with zero-loss dummy rollouts."""
+    data = {
+        "tokens": [[11, 12], [21, 22], [31, 32]],
+        "response_lengths": [1, 1, 1],
+        "rewards": [1.0, 0.0, 1.0],
+        "raw_reward": [1.0, 0.0, 1.0],
+        "truncated": [0, 0, 0],
+        "sample_indices": [0, 1, 2],
+        "rollout_ids": [0, 1, 2],
+        "loss_masks": [[1], [1], [1]],
+        "rollout_mask_sums": [1, 1, 1],
+    }
+
+    pad_count = pad_train_data_to_global_batch(data, global_batch_size=4)
+
+    assert pad_count == 1
+    assert data["tokens"][-1] == [0, 0]
+    assert data["response_lengths"][-1] == 1
+    assert data["rewards"][-1] == 0.0
+    assert data["raw_reward"][-1] == 0.0
+    assert data["loss_masks"][-1] == [0]
+    assert data["rollout_mask_sums"][-1] == 0
+    assert data["sample_indices"][-1] < 0
+    assert len(set(data["rollout_ids"])) == 4
+
+    args = make_args(use_dynamic_batch_size=True, max_tokens_per_gpu=12)
+    tp = make_tp(dp_size=1)
+    partitions, mbi, nmb, gbs_per_step = build_dp_schedule(
+        args,
+        tp,
+        [len(t) for t in data["tokens"]],
+        global_batch_size=4,
+        rollout_indices=data["rollout_ids"],
+    )
+    assert gbs_per_step == [4]
+    assert_invariants(
+        partitions,
+        mbi,
+        nmb,
+        dp_size=1,
+        expected_global_sample_indices=range(4),
+        total_lengths=[len(t) for t in data["tokens"]],
+        max_per_bin=12,
+    )
 
 
 if __name__ == "__main__":

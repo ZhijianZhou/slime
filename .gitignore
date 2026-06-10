@@ -193,3 +193,10 @@ glm/
 _examples_synced/
 .env
 .DS_Store
+
+# Local SWE/AGS experiment artifacts
+examples/claudecode-ags/monitor_*_*/
+examples/claudecode-ags/cb-gym-test/*_report*.json
+scripts/docker/__MACOSX/
+scripts/docker/*.zip
+/scripts_*

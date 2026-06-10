@@ -19,7 +19,7 @@ from slime.backends.sglang_utils.sglang_config import ModelConfig, ServerGroupCo
 from slime.backends.sglang_utils.sglang_engine import SGLangEngine
 from slime.rollout.base_types import call_rollout_fn
 from slime.utils import logging_utils
-from slime.utils.dp_schedule import build_dp_schedule
+from slime.utils.dp_schedule import build_dp_schedule, pad_train_data_to_global_batch
 from slime.utils.health_monitor import RolloutHealthMonitor
 from slime.utils.http_utils import _wrap_ipv6, find_available_port, get_host_info, init_http_client
 from slime.utils.logging_utils import configure_logger, init_tracking
@@ -500,6 +500,14 @@ class RolloutManager:
             # if debug rollout only, we don't convert samples to train data and directly return
             return
         data = self._convert_samples_to_train_data(data)
+        if os.environ.get("SLIME_PAD_ROLLOUT_TO_GLOBAL_BATCH", "0") == "1":
+            pad_count = pad_train_data_to_global_batch(data, global_batch_size=self.args.global_batch_size)
+            if pad_count:
+                logger.warning(
+                    "Padded rollout batch with %s zero-loss dummy rollouts to satisfy global_batch_size=%s",
+                    pad_count,
+                    self.args.global_batch_size,
+                )
         return self._split_train_data_by_dp(data)
 
     def eval(self, rollout_id):
@@ -602,9 +610,7 @@ class RolloutManager:
             # set the same rollout_id on every sibling so the loss reducer counts
             # the rollout once instead of N times.
             _validate_rollout_id_annotated(data)
-            # flatten the data if it is a list of lists
-            while isinstance(data[0], list):
-                data = list(itertools.chain.from_iterable(data))
+            data = _flatten_rollout_samples(data)
 
         return data, metrics
 
@@ -844,6 +850,13 @@ def _validate_rollout_id_annotated(node, depth=0):
         return
     for item in node:
         _validate_rollout_id_annotated(item, depth + 1)
+
+
+def _flatten_rollout_samples(node):
+    if isinstance(node, Sample):
+        return [node]
+    assert isinstance(node, list), f"unexpected rollout output node type: {type(node).__name__}"
+    return list(itertools.chain.from_iterable(_flatten_rollout_samples(item) for item in node))
 
 
 def _allocate_rollout_engine_addr_and_ports_normal(

@@ -91,6 +91,12 @@ class GenerateState(metaclass=SingletonMeta):
         self.tokenizer = load_tokenizer(args.hf_checkpoint, trust_remote_code=True)
         self.processor = load_processor(args.hf_checkpoint, trust_remote_code=True)
 
+        # Despite the historical name, sglang_server_concurrency is used here
+        # as a per-engine rollout/agent concurrency multiplier. The actual
+        # number of active generate_and_rm tasks is:
+        #   sglang_server_concurrency * num_rollout_engines.
+        # For coding-agent rollouts this is the active agent pool size; queued
+        # rollout_batch_size tasks enter as earlier agents finish.
         self.semaphore = asyncio.Semaphore(args.sglang_server_concurrency * get_rollout_num_engines(args))
         self.sampling_params: dict[str, Any] = dict(
             temperature=args.rollout_temperature,
@@ -300,6 +306,44 @@ async def generate_and_rm(
     return sample
 
 
+def _abort_rollout_task_sample(sample: Sample, reason: str) -> Sample:
+    sample.response = ""
+    sample.response_length = 0
+    sample.loss_mask = [0]
+    sample.reward = 0.0
+    sample.status = Sample.Status.ABORTED
+    sample.metadata = {
+        **(sample.metadata or {}),
+        "abort_reason": reason,
+        "is_solved": False,
+        "applied_cleanly": False,
+    }
+    return sample
+
+
+async def _generate_and_rm_with_timeout(
+    args: Namespace,
+    sample: Sample,
+    sampling_params: dict[str, Any],
+    evaluation: bool = False,
+) -> Sample | list[Sample]:
+    timeout_sec = float(getattr(args, "rollout_task_timeout_sec", 0) or 0)
+    coro = generate_and_rm(args, sample, sampling_params, evaluation=evaluation)
+    if timeout_sec <= 0:
+        return await coro
+
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_sec)
+    except TimeoutError:
+        logger.warning(
+            "Rollout task timed out after %.1fs; marking sample index=%s group_index=%s as aborted",
+            timeout_sec,
+            sample.index,
+            sample.group_index,
+        )
+        return _abort_rollout_task_sample(sample, "rollout_task_timeout")
+
+
 @trace_function(
     "generate_and_rm_group",
     target="group",
@@ -332,7 +376,9 @@ async def generate_and_rm_group(
             seed = state.group_sampling_seeds[idx]
             current_sampling_params["sampling_seed"] = seed
         tasks.append(
-            asyncio.create_task(generate_and_rm(args, sample, current_sampling_params, evaluation=evaluation))
+            asyncio.create_task(
+                _generate_and_rm_with_timeout(args, sample, current_sampling_params, evaluation=evaluation)
+            )
         )
 
     group = await asyncio.gather(*tasks)
@@ -353,6 +399,8 @@ async def abort(args: Namespace, rollout_id: int) -> list[list[Sample]]:
     state = GenerateState(args)
     assert not state.aborted
     state.aborted = True
+    if not state.pendings:
+        return []
 
     if parse(sglang_router.__version__) <= parse("0.2.1"):
         response = await get(f"http://{args.sglang_router_ip}:{args.sglang_router_port}/list_workers")

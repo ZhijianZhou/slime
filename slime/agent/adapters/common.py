@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -14,14 +15,36 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
+from slime.agent import timeline
 from slime.agent.trajectory import TokenSegment, TurnRecord
 
+
+logger = logging.getLogger(__name__)
 
 ADAPTER_KEY = web.AppKey("adapter", object)
 TOKENIZER_KEY = web.AppKey("tokenizer", object)
 SGLANG_URL_KEY = web.AppKey("sglang_url", object)
 TOOL_PARSER_KEY = web.AppKey("tool_parser", object)
 REASONING_PARSER_KEY = web.AppKey("reasoning_parser", object)
+
+SGLANG_TIMING_META_KEYS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_tokens",
+    "queue_time",
+    "decode_throughput",
+    "pd_prefill_bootstrap_queue_duration",
+    "pd_prefill_forward_duration",
+    "pd_prefill_transfer_queue_duration",
+    "pd_prefill_retry_count",
+    "pd_decode_prealloc_duration",
+    "pd_decode_transfer_duration",
+    "pd_decode_forward_duration",
+    "pd_bootstrap_duration",
+    "pd_alloc_waiting_duration",
+    "pd_transfer_speed_gb_s",
+    "pd_transfer_total_mb",
+)
 
 
 @dataclasses.dataclass
@@ -57,6 +80,7 @@ class BaseAdapter:
         sid: str,
         *,
         sampling_defaults: dict | None = None,
+        sampling_overrides: dict | None = None,
         max_context_tokens: int = 0,
     ) -> None:
         register_session(
@@ -64,6 +88,7 @@ class BaseAdapter:
             sid,
             self.session_cls,
             sampling_defaults=sampling_defaults,
+            sampling_overrides=sampling_overrides,
             max_context_tokens=max_context_tokens,
         )
 
@@ -139,12 +164,14 @@ def register_session(
     session_factory: Callable[[], Any],
     *,
     sampling_defaults: dict | None = None,
+    sampling_overrides: dict | None = None,
     max_context_tokens: int = 0,
 ) -> None:
     if sid in store:
         raise ValueError(f"session_id {sid!r} already exists; sids must be unique per agent run")
     session = store[sid] = session_factory()
     session.sampling_defaults = dict(sampling_defaults or {})
+    session.sampling_overrides = dict(sampling_overrides or {})
     session.max_context_tokens = int(max_context_tokens or 0)
 
 
@@ -166,12 +193,18 @@ def _sampling_params(session: Any, body: dict, *, max_token_keys: tuple[str, ...
         if src_k in body:
             sp[dst_k] = body[src_k]
 
+    sp.update(getattr(session, "sampling_overrides", None) or {})
+
     for key in stop_keys:
         if body.get(key):
             sp["stop"] = body[key]
             break
 
     return sp
+
+
+def _sglang_timeline_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    return {key: meta[key] for key in SGLANG_TIMING_META_KEYS if meta.get(key) is not None}
 
 
 async def call_sglang_generate(
@@ -197,6 +230,14 @@ async def call_sglang_generate(
                 len(prompt_ids),
                 session.max_context_tokens,
             )
+            timeline.record(
+                session_id,
+                "sglang_generate_skipped",
+                input_tokens=len(prompt_ids),
+                output_tokens=0,
+                finish_reason="length",
+                skipped=True,
+            )
             return TurnRecord(prompt_ids=list(prompt_ids), output_ids=[], finish_reason="length")
         sp["max_new_tokens"] = min(int(sp.get("max_new_tokens", remaining_context)), remaining_context)
 
@@ -204,6 +245,14 @@ async def call_sglang_generate(
     rid = uuid.uuid4().hex
     headers = {"X-SMG-Routing-Key": session_id} if session_id and session_id != "default" else None
     timeout = aiohttp.ClientTimeout(total=None, sock_read=900)
+    timeline.record(
+        session_id,
+        "sglang_generate_start",
+        request_id=rid,
+        input_tokens=len(prompt_ids),
+        max_new_tokens=sp.get("max_new_tokens"),
+    )
+    http_start = time.perf_counter()
     try:
         async with aiohttp.ClientSession(timeout=timeout) as sess, sess.post(
             f"{sglang_url}/generate",
@@ -217,20 +266,38 @@ async def call_sglang_generate(
         ) as r:
             if r.status >= 400:
                 text = await r.text()
+                timeline.record(
+                    session_id,
+                    "sglang_generate_error",
+                    request_id=rid,
+                    status=r.status,
+                    error_message=text[:500],
+                )
                 raise RuntimeError(f"sglang upstream {r.status}: {text[:400]}")
             data = await r.json(content_type=None)
+        http_total_duration_sec = time.perf_counter() - http_start
         meta = data.get("meta_info") or {}
         output_token_logprobs = meta.get("output_token_logprobs") or []
         output_ids = [x[1] for x in output_token_logprobs]
         output_log_probs = [float(x[0]) for x in output_token_logprobs]
         finish = (meta.get("finish_reason") or {}).get("type", "stop") or "stop"
     except (asyncio.CancelledError, aiohttp.ClientError, asyncio.TimeoutError):
+        timeline.record(session_id, "sglang_generate_error", request_id=rid, error_type="transport_or_cancel")
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as s2:
                 await s2.post(f"{sglang_url}/abort_request", json={"rid": rid})
         except Exception:
             pass
         raise
+    timeline.record(
+        session_id,
+        "sglang_generate_end",
+        request_id=rid,
+        output_tokens=len(output_ids),
+        finish_reason=finish,
+        http_total_duration_sec=http_total_duration_sec,
+        **_sglang_timeline_meta(meta),
+    )
 
     return TurnRecord(
         prompt_ids=list(prompt_ids),
@@ -251,7 +318,26 @@ async def shutdown_session_tasks(
     tasks = [t for t in inflight.pop(sid, ()) if not t.done()]
     if not tasks:
         return
-    _, pending = await asyncio.wait(tasks, timeout=wait_timeout)
+
+    current_loop = asyncio.get_running_loop()
+    local_tasks = []
+    foreign_tasks = []
+    for task in tasks:
+        if task.get_loop() is current_loop:
+            local_tasks.append(task)
+        else:
+            foreign_tasks.append(task)
+
+    for task in foreign_tasks:
+        try:
+            task.get_loop().call_soon_threadsafe(task.cancel)
+        except RuntimeError:
+            logger.debug("failed to schedule cancel for foreign-loop task in session %s", sid, exc_info=True)
+
+    if not local_tasks:
+        return
+
+    _, pending = await asyncio.wait(local_tasks, timeout=wait_timeout)
     for task in pending:
         task.cancel()
     if pending:

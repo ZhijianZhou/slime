@@ -17,11 +17,13 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import secrets
 from typing import Any
 
 from aiohttp import web
 
+from slime.agent import timeline
 from slime.agent.adapters.common import ADAPTER_KEY, REASONING_PARSER_KEY, TOKENIZER_KEY, TOOL_PARSER_KEY
 from slime.agent.adapters.common import AdapterChain as Chain
 from slime.agent.adapters.common import (
@@ -40,6 +42,9 @@ logger = logging.getLogger(__name__)
 
 # Tool names claude-code uses to dispatch a sub-agent.
 _SUBAGENT_TOOLS = {"Task", "Agent"}
+_DEBUG_REQUEST_ENV = "SLIME_ANTHROPIC_DEBUG_REQUEST_BODY"
+_DEBUG_MAX_CHARS_ENV = "SLIME_ANTHROPIC_DEBUG_MAX_CHARS"
+_DEBUG_PREVIEW_CHARS = 240
 
 
 @dataclasses.dataclass
@@ -48,6 +53,7 @@ class Session:
     active_sub: Chain | None = None  # at most one sub-agent at a time
     pending_dispatch_id: str = ""  # tool_use_id we're waiting to close
     sampling_defaults: dict = dataclasses.field(default_factory=dict)
+    sampling_overrides: dict = dataclasses.field(default_factory=dict)
     max_context_tokens: int = 0
     lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
     segments: list[TurnSegment] = dataclasses.field(default_factory=list)  # frozen output
@@ -67,6 +73,7 @@ class AnthropicAdapter(BaseAdapter):
         )
         self.app.router.add_post("/v1/messages", _handle_request)
         self.app.router.add_post("/v1/messages/count_tokens", _count_tokens)
+        self.app.router.add_get("/health", _ok)
         self.app.router.add_get("/healthz", _ok)
         self.app.router.add_get("/v1/models", _ok)
 
@@ -179,11 +186,43 @@ def _flatten(c: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def _clean_system_prompt(system: Any) -> str:
+    text = _flatten(system)
+    lines = [
+        line
+        for line in text.splitlines()
+        if not line.strip().lower().startswith("x-anthropic-billing-header:")
+    ]
+    return "\n".join(lines).strip()
+
+
+def _replay_tool_input(name: str, value: Any) -> dict:
+    args = dict(value) if isinstance(value, dict) else {}
+    if name == "Edit" and args.get("replace_all") is False:
+        args.pop("replace_all", None)
+    if name == "Bash":
+        prefix = os.environ.get("RECORDER_CC_BASH_PREFIX", "")
+        command = args.get("command")
+        if prefix and isinstance(command, str) and command and not command.startswith(prefix):
+            args["command"] = prefix + command
+    return args
+
+
+def _assistant_replay_content(thinkings: list[str], texts: list[str]) -> str:
+    visible = "".join(texts)
+    thinking = "".join(thinkings)
+    if not thinking:
+        return visible
+    return f"{thinking}\n</think>\n\n{visible}"
+
+
 def _translate_anthropic(msgs: list[dict], system: Any) -> list[dict]:
     """Anthropic messages + system -> chat-template messages. Pure function."""
     translated: list[dict] = []
     if system:
-        translated.append({"role": "system", "content": _flatten(system)})
+        cleaned = _clean_system_prompt(system)
+        if cleaned:
+            translated.append({"role": "system", "content": cleaned})
     for m in msgs:
         if not isinstance(m, dict):
             continue
@@ -208,10 +247,17 @@ def _translate_anthropic(msgs: list[dict], system: Any) -> list[dict]:
                 elif b.get("type") == "thinking":
                     thinkings.append(b.get("thinking", ""))
                 elif b.get("type") == "tool_use":
-                    tcs.append({"function": {"name": b.get("name", "tool"), "arguments": b.get("input") or {}}})
+                    name = b.get("name", "tool")
+                    tc = {"function": {"name": name, "arguments": _replay_tool_input(name, b.get("input"))}}
+                    if b.get("id"):
+                        tc["id"] = b["id"]
+                        tc["type"] = "function"
+                    tcs.append(tc)
             mo: dict[str, Any] = {"role": "assistant", "content": "".join(texts)}
-            if thinkings:
+            if thinkings and tcs:
                 mo["reasoning_content"] = "".join(thinkings)
+            elif thinkings:
+                mo["content"] = _assistant_replay_content(thinkings, texts)
             if tcs:
                 mo["tool_calls"] = tcs
             translated.append(mo)
@@ -362,9 +408,120 @@ def _request_session_id(request: web.Request) -> str:
     return request_session_id(request, include_x_api_key=True)
 
 
+def _content_summary(content: Any) -> Any:
+    if isinstance(content, str):
+        return {"type": "text", "text_len": len(content), "text_preview": content[:_DEBUG_PREVIEW_CHARS]}
+    if not isinstance(content, list):
+        return {"content_type": type(content).__name__}
+
+    blocks: list[dict[str, Any]] = []
+    for block in content[:12]:
+        if not isinstance(block, dict):
+            blocks.append({"type": type(block).__name__})
+            continue
+        typ = block.get("type")
+        item: dict[str, Any] = {"type": typ}
+        if typ == "text":
+            text = str(block.get("text", ""))
+            item.update({"text_len": len(text), "text_preview": text[:_DEBUG_PREVIEW_CHARS]})
+        elif typ == "tool_result":
+            tool_content = block.get("content")
+            item.update(
+                {
+                    "tool_use_id": block.get("tool_use_id"),
+                    "is_error": block.get("is_error"),
+                    "content_summary": _content_summary(tool_content),
+                }
+            )
+        elif typ == "tool_use":
+            item.update({"id": block.get("id"), "name": block.get("name"), "input_keys": sorted((block.get("input") or {}).keys())})
+        else:
+            item.update({"keys": sorted(block.keys())})
+        blocks.append(item)
+    if len(content) > len(blocks):
+        blocks.append({"truncated_blocks": len(content) - len(blocks)})
+    return blocks
+
+
+def _debug_request_summary(body: dict, request: web.Request, sid: str) -> dict[str, Any]:
+    sampling_keys = (
+        "model",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "stop_sequences",
+        "stream",
+        "thinking",
+        "metadata",
+        "user",
+    )
+    params = {k: body.get(k) for k in sampling_keys if k in body}
+    messages = body.get("messages") or []
+    tools = body.get("tools") or []
+    return {
+        "sid": sid,
+        "method": request.method,
+        "path": request.path,
+        "headers": {
+            k: request.headers.get(k)
+            for k in ("Content-Type", "Accept", "User-Agent", "Anthropic-Version", "X-CBC-Sampling")
+            if request.headers.get(k) is not None
+        },
+        "top_level_keys": sorted(body.keys()),
+        "params": params,
+        "system_type": type(body.get("system")).__name__ if "system" in body else None,
+        "system_summary": _content_summary(body.get("system")) if "system" in body else None,
+        "messages_len": len(messages) if isinstance(messages, list) else None,
+        "messages": [
+            {
+                "idx": i,
+                "role": msg.get("role") if isinstance(msg, dict) else None,
+                "content": _content_summary(msg.get("content") if isinstance(msg, dict) else msg),
+            }
+            for i, msg in enumerate(messages[:8] if isinstance(messages, list) else [])
+        ],
+        "messages_truncated": max(0, len(messages) - 8) if isinstance(messages, list) else 0,
+        "tools_len": len(tools) if isinstance(tools, list) else None,
+        "tools": [
+            {
+                "idx": i,
+                "name": tool.get("name") if isinstance(tool, dict) else None,
+                "description_len": len(str(tool.get("description", ""))) if isinstance(tool, dict) else None,
+                "input_schema_keys": sorted((tool.get("input_schema") or {}).keys()) if isinstance(tool, dict) else [],
+            }
+            for i, tool in enumerate(tools[:20] if isinstance(tools, list) else [])
+        ],
+        "tools_truncated": max(0, len(tools) - 20) if isinstance(tools, list) else 0,
+    }
+
+
+def _maybe_log_debug_request(body: dict, request: web.Request, sid: str) -> None:
+    mode = os.environ.get(_DEBUG_REQUEST_ENV, "").strip().lower()
+    if mode in {"", "0", "false", "off", "none"}:
+        return
+    try:
+        max_chars = int(os.environ.get(_DEBUG_MAX_CHARS_ENV, "12000"))
+    except ValueError:
+        max_chars = 12000
+    payload: Any = body if mode == "full" else _debug_request_summary(body, request, sid)
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    if len(text) > max_chars:
+        text = text[:max_chars] + f"...<truncated {len(text) - max_chars} chars>"
+    logger.info("[anthropic_adapter] request_body_%s %s", "full" if mode == "full" else "summary", text)
+
+
 async def _handle_request(request: web.Request) -> web.StreamResponse:
     body = await request.json()
     sid = _request_session_id(request)
+    timeline.record(
+        sid,
+        "adapter_request_start",
+        adapter="anthropic",
+        path=request.path,
+        stream=bool(body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", "")),
+    )
+    _maybe_log_debug_request(body, request, sid)
     adapter = request.app[ADAPTER_KEY]
     if sid in adapter.closed:  # session drained; refuse stragglers
         return web.Response(status=503, text="session closed")
@@ -372,6 +529,9 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
     s = adapter.store.setdefault(sid, Session())
     task = asyncio.current_task()
     adapter.inflight.setdefault(sid, set()).add(task)
+    in_tok = None
+    out_tok = None
+    error_type = None
     try:
         async with s.lock:  # same sid -> serialized
             target, is_sub, kind = _select_chain(s, body)
@@ -385,7 +545,19 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
         if body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", ""):
             return await _stream_response(request, blocks, stop, in_tok, out_tok)
         return web.json_response(_message_response(body, blocks, stop, in_tok, out_tok))
+    except Exception as e:
+        error_type = type(e).__name__
+        raise
     finally:
+        timeline.record(
+            sid,
+            "adapter_request_end",
+            adapter="anthropic",
+            path=request.path,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            error_type=error_type,
+        )
         adapter.inflight.get(sid, set()).discard(task)
 
 

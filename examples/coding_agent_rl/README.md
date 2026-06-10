@@ -81,6 +81,12 @@ ROLLOUT_ARGS=(
    --n-samples-per-prompt 8
    --rollout-max-context-len 96000
    --rollout-max-response-len 32768
+   --rollout-temperature 1.0
+   --rollout-top-p 1.0
+   --rollout-top-k -1
+   --eval-temperature 0.6
+   --eval-top-p 0.95
+   --eval-top-k 20
    --rollout-stop-token-ids 248046 248044
    --save-debug-rollout-data "${RUN_ROOT}/rollout_dumps/rollout_{rollout_id}.pt"
 )
@@ -112,8 +118,27 @@ All set in the launcher; tune per cluster.
 | `SWE_TIME_BUDGET_SEC` | `1800` | Wallclock budget for one agent run. |
 | `SWE_EVAL_TIMEOUT_SEC` | `600` | Wallclock cap on the evaluator sandbox. |
 | `SWE_BOOT_CONCURRENCY` | `6` | Cap on simultaneous sandbox boots (eases h2/SSL long-tail). |
-| `SWE_CLAUDE_EXTRA_ARGS` | (see launcher) | Extra flags appended to the `claude` CLI invocation — registers the read-only `investigator` sub-agent, disables `WebFetch`/`WebSearch`, disables slash commands. |
+| `SWE_CLAUDE_EXTRA_ARGS` | (see launcher) | Extra flags appended to the `claude` CLI invocation. Current claudecode-ags launchers disable slash commands and `WebFetch`/`WebSearch`, and append the SWE-bench system prompt without registering the old read-only `investigator` sub-agent. |
 | `SWE_CC_PROMPT` | unset | Optional override for the user-turn prompt. Setting this to require sub-agent dispatch is the most reliable way to maximize fan-out. |
+| `SWE_CLAUDE_CODE_SKIP_PROMPT_HISTORY` | `1` | Keep each sandbox trial from reading/writing local Claude prompt history. |
+| `SWE_CLAUDE_CODE_DISABLE_TERMINAL_TITLE` | `1` | Prevent terminal-title escape sequences from polluting sandbox logs/trajectories. |
+| `SWE_CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING` | `1` | Disable Claude Code's adaptive-thinking path; it is model-name gated and can misbehave with non-Claude SGLang model slugs. |
+| `SWE_CLAUDE_CODE_MAX_OUTPUT_TOKENS` | `32768` | Claude Code per-request output cap. Keep aligned with rollout/token budget choices. |
+| `SWE_BASH_DEFAULT_TIMEOUT_MS` / `SWE_BASH_MAX_TIMEOUT_MS` / `SWE_BASH_MAX_OUTPUT_LENGTH` | `300000` / `900000` / `131072` | Bash tool limits inside Claude Code; SWE-bench tests can exceed Claude Code's tighter defaults. |
+| `SWE_CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS` | `1` | Passed as `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS`. Default disables Claude's built-in agents for SWE-bench parity with the older CC harness. |
+| `SWE_CLAUDE_CODE_MAX_TURNS` | `100` | Claude Code agentic turn cap, passed as `CLAUDE_CODE_MAX_TURNS`. |
+| `SWE_CLAUDE_APPEND_SYSTEM_PROMPT` | SWE-bench prompt | Appended through `--append-system-prompt`; set to an empty string to omit. |
+| `SWE_CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS` / `SWE_CLAUDE_CODE_MAX_RETRIES` / `SWE_MAX_THINKING_TOKENS` | unset | Optional Claude Code overrides passed through when set. |
+| `SWE_TRAIN_TEMPERATURE` / `SWE_TRAIN_TOP_P` / `SWE_TRAIN_TOP_K` | `1.0` / `1.0` / `-1` | Authoritative train sampling profile applied by the adapter after Claude Code request-body params. |
+| `SWE_EVAL_TEMPERATURE` / `SWE_EVAL_TOP_P` / `SWE_EVAL_TOP_K` | `0.6` / `0.95` / `20` | Authoritative validation/eval sampling profile applied by the adapter after Claude Code request-body params. |
+
+AGS uses two separate concurrency limits. `SWE_BOOT_CONCURRENCY` only gates
+sandbox creation plus toolchain provisioning, and is released before the agent
+starts running. Runtime trial concurrency is still controlled by
+`--sglang-server-concurrency` in the rollout layer. For example,
+`--rollout-batch-size 2 --n-samples-per-prompt 4` creates 8 trials; setting
+`SWE_BOOT_CONCURRENCY=2` and `--sglang-server-concurrency 4` allows at most 2
+simultaneous boots while at most 4 already-booted trials run Claude/eval work.
 
 `--rollout-max-response-len` is the per-turn generation cap passed to each
 SGLang `/generate` call as `max_new_tokens`. `--rollout-max-context-len` is the
@@ -123,6 +148,12 @@ the emitted segments and does not drop them for length.
 The Anthropic adapter reuses `--sglang-tool-call-parser` and
 `--sglang-reasoning-parser` for output parsing, so those flags must match the
 served model.
+
+Claude Code can omit or hard-code sampling knobs in `/v1/messages`. The
+coding-agent adapter therefore applies the train/eval profile as final
+overrides before calling SGLang. This matches the old recorder profile policy:
+training uses the exploratory `temperature=1.0, top_p=1.0, top_k=-1`; validation
+uses the precise `temperature=0.6, top_p=0.95, top_k=20`.
 
 ## String-in, Token-out Trajectories
 
