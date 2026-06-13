@@ -1,0 +1,48 @@
+import math
+
+from slime.backends.megatron_utils.rb_candidate_scoring import (
+    CandidateDescriptor,
+    select_entropy_positions,
+)
+from examples.critic.k_variance_probe import build_probe_candidate_tokens
+
+
+def test_select_entropy_positions_uses_fixed_count_and_descending_entropy():
+    topm_logprobs = [
+        [math.log(0.90), math.log(0.05)],
+        [math.log(0.30), math.log(0.25)],
+        [math.log(0.60), math.log(0.20)],
+    ]
+
+    selected = select_entropy_positions(topm_logprobs, count=2)
+
+    assert selected == [1, 2]
+
+
+def test_candidate_descriptor_records_probe_alignment_indices():
+    descriptor = CandidateDescriptor(
+        sample_index=3,
+        response_index=5,
+        candidate_index=2,
+        candidate_token_id=12345,
+        next_token_id=678,
+        base_value_index=5,
+        sampled_value_index=6,
+        is_sampled_token=False,
+    )
+
+    assert descriptor.base_value_index == descriptor.response_index
+    assert descriptor.sampled_value_index == descriptor.response_index + 1
+
+
+def test_build_probe_candidate_tokens_reads_candidate_position():
+    tokens = [10, 11, 20, 21, 22, 23]
+    candidate_tokens, read_index = build_probe_candidate_tokens(
+        tokens=tokens,
+        prompt_length=2,
+        response_index=1,
+        candidate_token=999,
+    )
+
+    assert candidate_tokens == [10, 11, 20, 999, 22]
+    assert candidate_tokens[read_index] == 999

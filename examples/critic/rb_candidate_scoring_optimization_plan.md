@@ -1,0 +1,917 @@
+# RB Candidate Scoring Optimization Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build and verify an optimized RB candidate-value scorer that is numerically equivalent to the existing k-variance probe oracle while materially faster on full-token candidate scoring.
+
+**Architecture:** Keep `examples/critic/k_variance_probe.py` as the correctness oracle. Add a separate optimized scorer and benchmark harness that runs the same fixed `(trajectory, response_position, candidate_token)` set through the probe path and the optimized path, then reports value error and speedup. Do not integrate advantage computation or start training in this phase.
+
+**Tech Stack:** slime, Megatron critic forward path, PyTorch, Ray actor value probing, optional Megatron/TransformerEngine arbitrary attention mask, pytest.
+
+---
+
+## Scope
+
+This plan intentionally does **not** implement RB advantage injection or long training. The only decision this phase must answer is:
+
+1. Can an optimized full-token / tree-mask candidate scorer reproduce the probe value `V_theta(s_t oplus k)` within bf16 tolerance?
+2. Is it faster than the existing naive probe path on the same candidate set?
+
+The existing probe is the oracle. If optimized scoring does not match the probe, the optimized backend remains disabled.
+
+## Files
+
+- Create: `examples/critic/rb_candidate_scoring_optimization_plan.md`
+  - This plan.
+- Create: `examples/critic/rb_scoring_benchmark.py`
+  - Offline benchmark entrypoint. Loads rollout, selects fixed high-entropy positions, runs oracle scorer and optimized scorer, writes report files.
+- Create: `slime/backends/megatron_utils/rb_candidate_scoring.py`
+  - Shared candidate selection, candidate descriptor building, oracle comparison helpers, and optimized scorer interface.
+- Modify: `examples/critic/k_variance_probe.py`
+  - Expose already-correct probe helpers without changing current CLI behavior.
+- Modify: `slime/backends/megatron_utils/actor.py`
+  - Add an optimized probe method only if the implementation needs a critic worker entrypoint. Do not change actor training or policy update code.
+- Modify: `slime/ray/actor_group.py`
+  - Add a Ray wrapper for optimized value probing only if `actor.py` needs it.
+- Test: `tests/test_rb_candidate_scoring.py`
+  - Unit tests for candidate descriptors, entropy selection, padding, and value comparison summaries.
+- Test: `tests/test_critic_k_variance_probe.py`
+  - Keep existing probe tests passing; add coverage only if extracting helpers changes imports.
+
+## Fixed Definitions
+
+Candidate value must use the corrected probe convention:
+
+```python
+# response position t, where response_tokens[t] is y_t
+prefix = tokens[:prompt_length + t]
+candidate_sequence = prefix + [candidate_token, next_token]
+value = critic_forward(candidate_sequence).values[-2]
+```
+
+Alignment checks remain:
+
+```python
+base_value = full_trajectory_values[t]
+sampled_candidate_value = full_trajectory_values[t + 1]
+```
+
+The optimized scorer must never read the prefix-last position. A position with exact `std_k == 0.0` across different candidate tokens is treated as a scorer bug unless the oracle also returns exact zero for the same candidates.
+
+---
+
+## Task 1: Extract a Stable Oracle Interface
+
+**Files:**
+- Modify: `examples/critic/k_variance_probe.py`
+- Create: `tests/test_rb_candidate_scoring.py`
+
+- [x] **Step 1: Add a candidate descriptor dataclass test**
+
+Result 2026-06-13: Added `tests/test_rb_candidate_scoring.py` with entropy-position and `CandidateDescriptor` alignment tests.
+
+Create `tests/test_rb_candidate_scoring.py` with:
+
+```python
+import math
+
+from slime.backends.megatron_utils.rb_candidate_scoring import (
+    CandidateDescriptor,
+    select_entropy_positions,
+)
+
+
+def test_select_entropy_positions_uses_fixed_count_and_descending_entropy():
+    topm_logprobs = [
+        [math.log(0.90), math.log(0.05)],
+        [math.log(0.30), math.log(0.25)],
+        [math.log(0.60), math.log(0.20)],
+    ]
+
+    selected = select_entropy_positions(topm_logprobs, count=2)
+
+    assert selected == [1, 2]
+
+
+def test_candidate_descriptor_records_probe_alignment_indices():
+    descriptor = CandidateDescriptor(
+        sample_index=3,
+        response_index=5,
+        candidate_index=2,
+        candidate_token_id=12345,
+        next_token_id=678,
+        base_value_index=5,
+        sampled_value_index=6,
+        is_sampled_token=False,
+    )
+
+    assert descriptor.base_value_index == descriptor.response_index
+    assert descriptor.sampled_value_index == descriptor.response_index + 1
+```
+
+- [x] **Step 2: Run the failing test**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py -q
+```
+
+Expected: FAIL because `slime.backends.megatron_utils.rb_candidate_scoring` does not exist.
+
+Result 2026-06-13: Host `python3 -m pytest ...` failed because pytest is not installed. Docker rerun failed as expected with `ModuleNotFoundError: No module named 'slime.backends.megatron_utils.rb_candidate_scoring'`.
+
+- [x] **Step 3: Add the shared descriptor and entropy selector**
+
+Create `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Sequence
+
+
+@dataclass(frozen=True)
+class CandidateDescriptor:
+    sample_index: int
+    response_index: int
+    candidate_index: int
+    candidate_token_id: int
+    next_token_id: int
+    base_value_index: int
+    sampled_value_index: int
+    is_sampled_token: bool
+
+
+def _entropy_from_logprobs(logprobs: Sequence[float]) -> float:
+    probs = [math.exp(float(logprob)) for logprob in logprobs]
+    mass = sum(probs)
+    if mass <= 0.0:
+        return 0.0
+    return -sum(prob * math.log(max(prob, 1e-30)) for prob in probs)
+
+
+def select_entropy_positions(topm_logprobs: Sequence[Sequence[float]], count: int) -> list[int]:
+    scored = [
+        (index, _entropy_from_logprobs(logprobs))
+        for index, logprobs in enumerate(topm_logprobs)
+        if len(logprobs) > 0
+    ]
+    scored.sort(key=lambda item: (-item[1], item[0]))
+    return [index for index, _ in scored[:count]]
+```
+
+Result 2026-06-13: Created `slime/backends/megatron_utils/rb_candidate_scoring.py` with the minimal dataclass and entropy selector.
+
+- [x] **Step 4: Run the test**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py -q
+```
+
+Expected: PASS.
+
+Result 2026-06-13: Docker command passed: `2 passed, 25 warnings in 15.23s`.
+
+- [x] **Step 5: Extract probe helpers without changing CLI output**
+
+In `examples/critic/k_variance_probe.py`, expose the existing corrected candidate construction as importable functions. The functions must preserve `[prefix, k, next]` and `k`-position read semantics.
+
+Add functions with these signatures near the existing probe candidate construction code:
+
+```python
+def build_probe_candidate_tokens(tokens: list[int], prompt_length: int, response_index: int, candidate_token: int) -> tuple[list[int], int]:
+    next_token_index = prompt_length + response_index + 1
+    if next_token_index >= len(tokens):
+        raise ValueError("candidate probing requires a next token; terminal response positions are excluded")
+    candidate_tokens = tokens[: prompt_length + response_index] + [candidate_token, tokens[next_token_index]]
+    read_index = len(candidate_tokens) - 2
+    return candidate_tokens, read_index
+```
+
+Result 2026-06-13: Added `build_probe_candidate_tokens(...)` to `examples/critic/k_variance_probe.py` and updated `_make_probe_samples` to call it. The helper returns the `k` read index as `len(candidate_tokens) - 2`.
+
+- [x] **Step 6: Add a regression test for probe token construction**
+
+Append to `tests/test_rb_candidate_scoring.py`:
+
+```python
+from examples.critic.k_variance_probe import build_probe_candidate_tokens
+
+
+def test_build_probe_candidate_tokens_reads_candidate_position():
+    tokens = [10, 11, 20, 21, 22, 23]
+    candidate_tokens, read_index = build_probe_candidate_tokens(
+        tokens=tokens,
+        prompt_length=2,
+        response_index=1,
+        candidate_token=999,
+    )
+
+    assert candidate_tokens == [10, 11, 20, 999, 22]
+    assert candidate_tokens[read_index] == 999
+```
+
+Result 2026-06-13: Added `test_build_probe_candidate_tokens_reads_candidate_position` to `tests/test_rb_candidate_scoring.py`.
+
+- [x] **Step 7: Run regression tests**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q
+```
+
+Expected: PASS.
+
+Result 2026-06-13: Docker command passed: `10 passed, 25 warnings in 14.87s`.
+
+- [ ] **Step 8: Commit**
+
+Run:
+
+```bash
+git add examples/critic/k_variance_probe.py slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py
+git commit -m "test: expose rb probe oracle helpers"
+```
+
+---
+
+## Task 2: Build a Fixed Benchmark Batch
+
+**Files:**
+- Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
+- Test: `tests/test_rb_candidate_scoring.py`
+
+- [ ] **Step 1: Add tests for fixed candidate descriptor creation**
+
+Append to `tests/test_rb_candidate_scoring.py`:
+
+```python
+from slime.backends.megatron_utils.rb_candidate_scoring import build_candidate_descriptors
+
+
+def test_build_candidate_descriptors_skips_terminal_positions():
+    sample = {
+        "tokens": [1, 2, 10, 11, 12],
+        "response_length": 3,
+        "prompt_length": 2,
+        "rollout_topm_ids": [[101, 102], [201, 202], [301, 302]],
+        "rollout_topm_logprobs": [[-0.1, -2.0], [-1.0, -1.2], [-0.3, -1.5]],
+    }
+
+    descriptors = build_candidate_descriptors([sample], positions_per_sample=2, topm=2)
+
+    assert [descriptor.response_index for descriptor in descriptors] == [1, 1, 0, 0]
+    assert all(descriptor.response_index != 2 for descriptor in descriptors)
+    assert [descriptor.candidate_token_id for descriptor in descriptors] == [201, 202, 101, 102]
+```
+
+- [ ] **Step 2: Run the failing test**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py::test_build_candidate_descriptors_skips_terminal_positions -q
+```
+
+Expected: FAIL because `build_candidate_descriptors` does not exist.
+
+- [ ] **Step 3: Implement descriptor creation**
+
+Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+def build_candidate_descriptors(
+    samples: Sequence[dict],
+    positions_per_sample: int,
+    topm: int,
+) -> list[CandidateDescriptor]:
+    descriptors: list[CandidateDescriptor] = []
+    for sample_index, sample in enumerate(samples):
+        response_length = int(sample["response_length"])
+        selected_positions = [
+            position
+            for position in select_entropy_positions(sample["rollout_topm_logprobs"], positions_per_sample + 1)
+            if position < response_length - 1
+        ][:positions_per_sample]
+
+        sampled_tokens = sample["tokens"][sample["prompt_length"] : sample["prompt_length"] + response_length]
+        for response_index in selected_positions:
+            next_token_id = int(sampled_tokens[response_index + 1])
+            sampled_token_id = int(sampled_tokens[response_index])
+            for candidate_index, candidate_token_id in enumerate(sample["rollout_topm_ids"][response_index][:topm]):
+                descriptors.append(
+                    CandidateDescriptor(
+                        sample_index=sample_index,
+                        response_index=response_index,
+                        candidate_index=candidate_index,
+                        candidate_token_id=int(candidate_token_id),
+                        next_token_id=next_token_id,
+                        base_value_index=response_index,
+                        sampled_value_index=response_index + 1,
+                        is_sampled_token=int(candidate_token_id) == sampled_token_id,
+                    )
+                )
+    return descriptors
+```
+
+- [ ] **Step 4: Run descriptor tests**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py -q
+```
+
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+Run:
+
+```bash
+git add slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py
+git commit -m "feat: build fixed rb scoring benchmark descriptors"
+```
+
+---
+
+## Task 3: Add Oracle-vs-Optimized Comparison Utilities
+
+**Files:**
+- Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
+- Test: `tests/test_rb_candidate_scoring.py`
+
+- [ ] **Step 1: Add value comparison tests**
+
+Append to `tests/test_rb_candidate_scoring.py`:
+
+```python
+from slime.backends.megatron_utils.rb_candidate_scoring import summarize_value_errors
+
+
+def test_summarize_value_errors_reports_max_mean_and_p99():
+    summary = summarize_value_errors(
+        oracle_values=[1.0, 2.0, 3.0, 4.0],
+        optimized_values=[1.001, 1.998, 3.003, 3.996],
+    )
+
+    assert round(summary["max_abs_error"], 6) == 0.004
+    assert round(summary["mean_abs_error"], 6) == 0.0025
+    assert summary["num_values"] == 4
+    assert summary["passes_bf16_gate"] is True
+```
+
+- [ ] **Step 2: Run the failing test**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py::test_summarize_value_errors_reports_max_mean_and_p99 -q
+```
+
+Expected: FAIL because `summarize_value_errors` does not exist.
+
+- [ ] **Step 3: Implement summary helper**
+
+Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+def summarize_value_errors(
+    oracle_values: Sequence[float],
+    optimized_values: Sequence[float],
+    atol: float = 4e-3,
+) -> dict[str, float | int | bool]:
+    if len(oracle_values) != len(optimized_values):
+        raise ValueError(f"value count mismatch: oracle={len(oracle_values)} optimized={len(optimized_values)}")
+    if len(oracle_values) == 0:
+        raise ValueError("cannot summarize an empty value set")
+
+    errors = sorted(abs(float(left) - float(right)) for left, right in zip(oracle_values, optimized_values))
+    p99_index = min(len(errors) - 1, int(math.ceil(len(errors) * 0.99)) - 1)
+    return {
+        "num_values": len(errors),
+        "max_abs_error": max(errors),
+        "mean_abs_error": sum(errors) / len(errors),
+        "p99_abs_error": errors[p99_index],
+        "passes_bf16_gate": max(errors) <= atol,
+    }
+```
+
+- [ ] **Step 4: Run comparison tests**
+
+Run:
+
+```bash
+python3 -m pytest tests/test_rb_candidate_scoring.py -q
+```
+
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+Run:
+
+```bash
+git add slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py
+git commit -m "test: add rb scorer value comparison gates"
+```
+
+---
+
+## Task 4: Route Gate for Arbitrary Mask Feasibility
+
+**Files:**
+- Create: `examples/critic/rb_scoring_benchmark.py`
+- Modify: `examples/critic/rb_candidate_scoring_report.md`
+
+- [ ] **Step 1: Record CP values from launch scripts**
+
+Run:
+
+```bash
+rg -n -- '--context-parallel-size|CONTEXT_PARALLEL|CP_SIZE' examples/critic examples -S
+```
+
+Expected: output identifies whether Qwen3-4B/8B critic scripts use CP=1 or a larger value.
+
+- [ ] **Step 2: Inspect Megatron/TE arbitrary mask support inside the container**
+
+Run inside the same docker image used for slime experiments:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'python3 - <<PY
+import inspect
+from megatron.core.transformer.enums import AttnMaskType
+print("AttnMaskType members:", list(AttnMaskType))
+PY'
+```
+
+Expected: `arbitrary` appears in `AttnMaskType` if Path A may be possible.
+
+- [ ] **Step 3: Locate the TE attention forward signature**
+
+Run:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'python3 - <<PY
+import inspect
+import megatron
+print(megatron.__file__)
+PY'
+```
+
+Then inspect the installed Megatron files reported by the command:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'python3 - <<PY
+import pathlib, megatron
+root = pathlib.Path(megatron.__file__).resolve().parents[1]
+for path in root.rglob("transformer_engine.py"):
+    print(path)
+for path in root.rglob("gpt_layer_specs.py"):
+    print(path)
+PY'
+```
+
+Expected: file paths for `transformer_engine.py` and `gpt_layer_specs.py`.
+
+- [ ] **Step 4: Write route decision to report**
+
+Create or update `examples/critic/rb_candidate_scoring_report.md` with:
+
+```markdown
+# RB Candidate Scoring Optimization Report
+
+## Route Gate
+
+- Context parallel size:
+- `AttnMaskType.arbitrary` available:
+- TE attention accepts custom mask without bypass:
+- Decision: `PATH_A_TREE_MASK` or `PATH_B_SGLANG_CRITIC`
+```
+
+- [ ] **Step 5: Commit route report**
+
+Run:
+
+```bash
+git add examples/critic/rb_candidate_scoring_report.md
+git commit -m "docs: record rb scoring optimization route gate"
+```
+
+---
+
+## Task 5A: Implement Path A Tree-Mask Scorer
+
+Only execute this task if Task 4 decides `PATH_A_TREE_MASK`.
+
+**Files:**
+- Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
+- Modify: `slime/backends/megatron_utils/actor.py`
+- Modify: `slime/ray/actor_group.py`
+- Test: `tests/test_rb_candidate_scoring.py`
+
+- [ ] **Step 1: Add a scorer interface**
+
+Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+from typing import Protocol
+
+
+class CandidateValueScorer(Protocol):
+    name: str
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        ...
+```
+
+- [ ] **Step 2: Add a tree-mask scorer shell**
+
+Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+class TreeMaskCandidateValueScorer(CandidateValueScorer):
+    name = "tree_mask"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_tree_mask(self.model, rollout_data, descriptors, self.args)
+```
+
+- [ ] **Step 3: Implement tree-mask packing**
+
+Implement `score_candidates_with_tree_mask` so that each original sequence is augmented with candidate tokens and custom attention mask. The implementation must call the normal critic forward path and must not hand-roll transformer layers.
+
+```python
+def score_candidates_with_tree_mask(model, rollout_data, descriptors: Sequence[CandidateDescriptor], args) -> list[float]:
+    packed_tokens, position_ids, attention_mask, read_indices = build_tree_mask_inputs(rollout_data, descriptors, args)
+    values = critic_forward_values(model, packed_tokens, position_ids, attention_mask, args)
+    return [float(values[index]) for index in read_indices]
+```
+
+Add the helper functions used above in the same file:
+
+```python
+def build_tree_mask_inputs(rollout_data, descriptors: Sequence[CandidateDescriptor], args):
+    # Construct packed tokens, logical position ids, an arbitrary attention mask, and value read indices.
+    # Mask invariant:
+    # - real tokens attend exactly as the original causal sequence;
+    # - candidate token at response position t attends to original tokens <= prompt_length + t and itself;
+    # - real tokens do not attend to candidate tokens;
+    # - candidate tokens at the same response position do not attend to each other.
+    ...
+
+
+def critic_forward_values(model, packed_tokens, position_ids, attention_mask, args):
+    # Use the same Megatron critic forward/value-head path as `probe_values`.
+    ...
+```
+
+- [ ] **Step 4: Add optimized Ray entrypoint if needed**
+
+If the current worker API cannot call the scorer directly, add to `slime/backends/megatron_utils/actor.py`:
+
+```python
+def optimized_probe_values(self, rollout_data_ref: Box):
+    rollout_data = ray.get(rollout_data_ref)
+    descriptors = build_candidate_descriptors(
+        rollout_data,
+        positions_per_sample=self.args.rb_positions_per_sample,
+        topm=self.args.rb_candidate_topm,
+    )
+    scorer = TreeMaskCandidateValueScorer(self.model, self.tokenizer, self.args)
+    return scorer.score(rollout_data, descriptors)
+```
+
+And add to `slime/ray/actor_group.py`:
+
+```python
+def async_optimized_probe_values(self, rollout_data_ref):
+    return [actor.optimized_probe_values.remote(rollout_data_ref) for actor in self._actor_handlers]
+```
+
+- [ ] **Step 5: Compare tree-mask values against oracle**
+
+Run the benchmark from Task 6 with backend `tree_mask`.
+
+Expected:
+
+```text
+passes_bf16_gate: true
+max_abs_error <= 0.004
+std_guard_passed: true
+```
+
+- [ ] **Step 6: Commit**
+
+Run:
+
+```bash
+git add slime/backends/megatron_utils/rb_candidate_scoring.py slime/backends/megatron_utils/actor.py slime/ray/actor_group.py
+git commit -m "feat: add tree-mask rb candidate scorer"
+```
+
+---
+
+## Task 5B: Implement Path B SGLang Critic Scorer
+
+Only execute this task if Task 4 decides `PATH_B_SGLANG_CRITIC`.
+
+**Files:**
+- Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
+- Create: `examples/critic/scripts/run-rb-sglang-critic-score.sh`
+
+- [ ] **Step 1: Add SGLang scorer shell**
+
+Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
+
+```python
+class SGLangCandidateValueScorer(CandidateValueScorer):
+    name = "sglang"
+
+    def __init__(self, endpoint: str):
+        self.endpoint = endpoint.rstrip("/")
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_sglang(self.endpoint, rollout_data, descriptors)
+```
+
+- [ ] **Step 2: Implement HTTP score call**
+
+Add:
+
+```python
+def score_candidates_with_sglang(endpoint: str, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+    import requests
+
+    payload = {
+        "sequences": [
+            {
+                "sample_index": descriptor.sample_index,
+                "response_index": descriptor.response_index,
+                "candidate_token_id": descriptor.candidate_token_id,
+            }
+            for descriptor in descriptors
+        ]
+    }
+    response = requests.post(f"{endpoint}/v1/score", json=payload, timeout=300)
+    response.raise_for_status()
+    values = response.json()["values"]
+    return [float(value) for value in values]
+```
+
+The final implementation must score `prefix_t oplus k` with LAST pooling equivalent to the probe `k`-position value. If the live SGLang score schema differs from this draft, update both the request builder and the benchmark test in the same commit.
+
+- [ ] **Step 3: Add launch script**
+
+Create `examples/critic/scripts/run-rb-sglang-critic-score.sh`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODEL_PATH="${MODEL_PATH:?set MODEL_PATH to converted critic checkpoint}"
+PORT="${PORT:-30080}"
+
+python3 -m sglang.launch_server \
+  --model-path "${MODEL_PATH}" \
+  --port "${PORT}" \
+  --trust-remote-code
+```
+
+- [ ] **Step 4: Compare served values against oracle**
+
+Run benchmark with backend `sglang`.
+
+Expected:
+
+```text
+max_abs_error <= 0.01
+mean_abs_error is reported
+std_guard_passed: true
+```
+
+If `max_abs_error > 0.01`, leave backend disabled and record the mismatch in `examples/critic/rb_candidate_scoring_report.md`.
+
+- [ ] **Step 5: Commit**
+
+Run:
+
+```bash
+git add slime/backends/megatron_utils/rb_candidate_scoring.py examples/critic/scripts/run-rb-sglang-critic-score.sh examples/critic/rb_candidate_scoring_report.md
+git commit -m "feat: add sglang rb candidate scorer path"
+```
+
+---
+
+## Task 6: Benchmark Harness
+
+**Files:**
+- Create: `examples/critic/rb_scoring_benchmark.py`
+- Modify: `examples/critic/rb_candidate_scoring_report.md`
+
+- [ ] **Step 1: Create benchmark CLI**
+
+Create `examples/critic/rb_scoring_benchmark.py`:
+
+```python
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from slime.backends.megatron_utils.rb_candidate_scoring import (
+    build_candidate_descriptors,
+    summarize_value_errors,
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Compare optimized RB candidate scoring against the k-variance probe oracle.")
+    parser.add_argument("--rollout-path", required=True)
+    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--positions-per-sample", type=int, default=64)
+    parser.add_argument("--topm", type=int, default=10)
+    parser.add_argument("--backend", choices=["tree_mask", "sglang"], required=True)
+    parser.add_argument("--atol", type=float, default=4e-3)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    rollout_data = torch_load_rollout(args.rollout_path)
+    descriptors = build_candidate_descriptors(rollout_data, args.positions_per_sample, args.topm)
+
+    oracle_start = time.perf_counter()
+    oracle_values = run_probe_oracle(rollout_data, descriptors)
+    oracle_seconds = time.perf_counter() - oracle_start
+
+    optimized_start = time.perf_counter()
+    optimized_values = run_optimized_backend(args.backend, rollout_data, descriptors)
+    optimized_seconds = time.perf_counter() - optimized_start
+
+    error_summary = summarize_value_errors(oracle_values, optimized_values, atol=args.atol)
+    result = {
+        **error_summary,
+        "backend": args.backend,
+        "num_candidates": len(descriptors),
+        "oracle_seconds": oracle_seconds,
+        "optimized_seconds": optimized_seconds,
+        "speedup": oracle_seconds / optimized_seconds if optimized_seconds > 0 else None,
+    }
+    (output_dir / "rb_scoring_benchmark_summary.json").write_text(json.dumps(result, indent=2, sort_keys=True))
+    print(json.dumps(result, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Add the three helper functions referenced by `main()` in the same file:
+
+```python
+def torch_load_rollout(path: str):
+    import torch
+
+    data = torch.load(path, map_location="cpu")
+    if isinstance(data, dict) and "samples" in data:
+        return data["samples"]
+    if isinstance(data, list):
+        return data
+    raise ValueError(f"unsupported rollout format at {path}: {type(data)!r}")
+
+
+def run_probe_oracle(rollout_data, descriptors):
+    from examples.critic.k_variance_probe import score_descriptors_with_probe_oracle
+
+    return score_descriptors_with_probe_oracle(rollout_data, descriptors)
+
+
+def run_optimized_backend(backend: str, rollout_data, descriptors):
+    from slime.backends.megatron_utils.rb_candidate_scoring import get_candidate_value_scorer
+
+    scorer = get_candidate_value_scorer(backend)
+    return scorer.score(rollout_data, descriptors)
+```
+
+- [ ] **Step 2: Run syntax check**
+
+Run:
+
+```bash
+python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py
+```
+
+Expected: PASS.
+
+- [ ] **Step 3: Run small benchmark**
+
+Run inside docker with an existing rollout dump:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && python3 examples/critic/rb_scoring_benchmark.py --rollout-path /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/rollout_0.pt --output-dir /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/rb_scoring_benchmark --positions-per-sample 8 --topm 10 --backend tree_mask'
+```
+
+Expected:
+
+```text
+"passes_bf16_gate": true
+"speedup": value greater than 1.0 for a useful optimized scorer
+```
+
+- [ ] **Step 4: Run full benchmark**
+
+Run with several hundred positions:
+
+```bash
+sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && python3 examples/critic/rb_scoring_benchmark.py --rollout-path /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/rollout_0.pt --output-dir /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/rb_scoring_benchmark_full --positions-per-sample 64 --topm 10 --backend tree_mask'
+```
+
+Expected:
+
+```text
+max_abs_error <= 0.004
+p99_abs_error <= 0.004
+speedup is reported
+```
+
+- [ ] **Step 5: Update report**
+
+Append to `examples/critic/rb_candidate_scoring_report.md`:
+
+```markdown
+## Benchmark
+
+- Backend:
+- Rollout path:
+- Positions per sample:
+- Top-m:
+- Number of candidate values:
+- Oracle seconds:
+- Optimized seconds:
+- Speedup:
+- Max abs error:
+- P99 abs error:
+- Mean abs error:
+- Verdict: `PASS` or `FAIL`
+```
+
+- [ ] **Step 6: Commit**
+
+Run:
+
+```bash
+git add examples/critic/rb_scoring_benchmark.py examples/critic/rb_candidate_scoring_report.md
+git commit -m "feat: benchmark optimized rb candidate scoring"
+```
+
+---
+
+## Verification Checklist
+
+- [ ] `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` passes.
+- [ ] `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py` passes.
+- [ ] Optimized backend reports `max_abs_error <= 4e-3` against the probe oracle, or is left disabled.
+- [ ] `std_k` guard passes for candidate groups where the oracle has nonzero spread.
+- [ ] Benchmark reports `oracle_seconds`, `optimized_seconds`, and `speedup`.
+- [ ] No long training run is started.
+- [ ] No actor/policy update path is modified.
+- [ ] No production checkpoint is modified or deleted.
+
+## Final Deliverables
+
+- `examples/critic/rb_scoring_benchmark.py`
+- `slime/backends/megatron_utils/rb_candidate_scoring.py`
+- `tests/test_rb_candidate_scoring.py`
+- `examples/critic/rb_candidate_scoring_report.md`
+- Benchmark output directory containing `rb_scoring_benchmark_summary.json`
+
+## Success Criteria
+
+The phase succeeds only if:
+
+```text
+optimized_candidate_value ~= probe_candidate_value
+max_abs_error <= 4e-3
+p99_abs_error <= 4e-3
+std_guard_passed == true
+speedup > 1.0
+```
+
+If the value gate fails, do not proceed to advantage integration. Fix the optimized scorer or keep it disabled.
