@@ -70,3 +70,24 @@ def build_candidate_descriptors(
                     )
                 )
     return descriptors
+
+
+def summarize_value_errors(
+    oracle_values: Sequence[float],
+    optimized_values: Sequence[float],
+    atol: float = 4e-3,
+) -> dict[str, float | int | bool]:
+    if len(oracle_values) != len(optimized_values):
+        raise ValueError(f"value count mismatch: oracle={len(oracle_values)} optimized={len(optimized_values)}")
+    if len(oracle_values) == 0:
+        raise ValueError("cannot summarize an empty value set")
+
+    errors = sorted(abs(float(left) - float(right)) for left, right in zip(oracle_values, optimized_values))
+    p99_index = min(len(errors) - 1, int(math.ceil(len(errors) * 0.99)) - 1)
+    return {
+        "num_values": len(errors),
+        "max_abs_error": max(errors),
+        "mean_abs_error": sum(errors) / len(errors),
+        "p99_abs_error": errors[p99_index],
+        "passes_bf16_gate": max(errors) <= atol + 1e-12,
+    }

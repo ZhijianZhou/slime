@@ -340,7 +340,7 @@ Expected: PASS.
 
 Result 2026-06-13: Docker command passed: `4 passed, 25 warnings in 14.83s`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 Run:
 
@@ -348,6 +348,8 @@ Run:
 git add slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py
 git commit -m "feat: build fixed rb scoring benchmark descriptors"
 ```
+
+Result 2026-06-13: Commit succeeded: `74c3068d feat: build fixed rb scoring benchmark descriptors`.
 
 ---
 
@@ -357,7 +359,7 @@ git commit -m "feat: build fixed rb scoring benchmark descriptors"
 - Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
 - Test: `tests/test_rb_candidate_scoring.py`
 
-- [ ] **Step 1: Add value comparison tests**
+- [x] **Step 1: Add value comparison tests**
 
 Append to `tests/test_rb_candidate_scoring.py`:
 
@@ -377,7 +379,9 @@ def test_summarize_value_errors_reports_max_mean_and_p99():
     assert summary["passes_bf16_gate"] is True
 ```
 
-- [ ] **Step 2: Run the failing test**
+Result 2026-06-13: Added `test_summarize_value_errors_reports_max_mean_and_p99` to `tests/test_rb_candidate_scoring.py`.
+
+- [x] **Step 2: Run the failing test**
 
 Run:
 
@@ -387,7 +391,9 @@ python3 -m pytest tests/test_rb_candidate_scoring.py::test_summarize_value_error
 
 Expected: FAIL because `summarize_value_errors` does not exist.
 
-- [ ] **Step 3: Implement summary helper**
+Result 2026-06-13: Docker command failed as expected during collection with `ImportError: cannot import name 'summarize_value_errors'`.
+
+- [x] **Step 3: Implement summary helper**
 
 Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
 
@@ -413,7 +419,9 @@ def summarize_value_errors(
     }
 ```
 
-- [ ] **Step 4: Run comparison tests**
+Result 2026-06-13: Added `summarize_value_errors(...)` with count mismatch and empty-input validation, plus max/mean/p99 absolute error and bf16 gate output.
+
+- [x] **Step 4: Run comparison tests**
 
 Run:
 
@@ -422,6 +430,8 @@ python3 -m pytest tests/test_rb_candidate_scoring.py -q
 ```
 
 Expected: PASS.
+
+Result 2026-06-13: First docker run failed: `passes_bf16_gate` was false because the max error printed as `0.0040000000000000036`. Root cause was float representation at the exact `4e-3` boundary. After changing the comparison to `max_error <= atol + 1e-12`, docker command passed: `5 passed, 25 warnings in 15.17s`.
 
 - [ ] **Step 5: Commit**
 

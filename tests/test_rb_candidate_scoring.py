@@ -4,6 +4,7 @@ from slime.backends.megatron_utils.rb_candidate_scoring import (
     CandidateDescriptor,
     build_candidate_descriptors,
     select_entropy_positions,
+    summarize_value_errors,
 )
 from examples.critic.k_variance_probe import build_probe_candidate_tokens
 
@@ -63,3 +64,15 @@ def test_build_candidate_descriptors_skips_terminal_positions():
     assert [descriptor.response_index for descriptor in descriptors] == [1, 1, 0, 0]
     assert all(descriptor.response_index != 2 for descriptor in descriptors)
     assert [descriptor.candidate_token_id for descriptor in descriptors] == [201, 202, 101, 102]
+
+
+def test_summarize_value_errors_reports_max_mean_and_p99():
+    summary = summarize_value_errors(
+        oracle_values=[1.0, 2.0, 3.0, 4.0],
+        optimized_values=[1.001, 1.998, 3.003, 3.996],
+    )
+
+    assert round(summary["max_abs_error"], 6) == 0.004
+    assert round(summary["mean_abs_error"], 6) == 0.0025
+    assert summary["num_values"] == 4
+    assert summary["passes_bf16_gate"] is True
