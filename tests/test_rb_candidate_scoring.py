@@ -2,6 +2,7 @@ import math
 
 from slime.backends.megatron_utils.rb_candidate_scoring import (
     CandidateDescriptor,
+    build_candidate_descriptors,
     select_entropy_positions,
 )
 from examples.critic.k_variance_probe import build_probe_candidate_tokens
@@ -46,3 +47,19 @@ def test_build_probe_candidate_tokens_reads_candidate_position():
 
     assert candidate_tokens == [10, 11, 20, 999, 22]
     assert candidate_tokens[read_index] == 999
+
+
+def test_build_candidate_descriptors_skips_terminal_positions():
+    sample = {
+        "tokens": [1, 2, 10, 11, 12],
+        "response_length": 3,
+        "prompt_length": 2,
+        "rollout_topm_ids": [[101, 102], [201, 202], [301, 302]],
+        "rollout_topm_logprobs": [[-0.1, -2.0], [-1.0, -1.2], [-0.3, -1.5]],
+    }
+
+    descriptors = build_candidate_descriptors([sample], positions_per_sample=2, topm=2)
+
+    assert [descriptor.response_index for descriptor in descriptors] == [1, 1, 0, 0]
+    assert all(descriptor.response_index != 2 for descriptor in descriptors)
+    assert [descriptor.candidate_token_id for descriptor in descriptors] == [201, 202, 101, 102]

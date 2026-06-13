@@ -230,7 +230,7 @@ Expected: PASS.
 
 Result 2026-06-13: Docker command passed: `10 passed, 25 warnings in 14.87s`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 Run:
 
@@ -238,6 +238,8 @@ Run:
 git add examples/critic/k_variance_probe.py slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py
 git commit -m "test: expose rb probe oracle helpers"
 ```
+
+Result 2026-06-13: Initial sandboxed commit failed because `.git/index.lock` could not be created on a read-only filesystem. Escalated commit succeeded: `cb7aa3ce test: expose rb probe oracle helpers`.
 
 ---
 
@@ -247,7 +249,7 @@ git commit -m "test: expose rb probe oracle helpers"
 - Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
 - Test: `tests/test_rb_candidate_scoring.py`
 
-- [ ] **Step 1: Add tests for fixed candidate descriptor creation**
+- [x] **Step 1: Add tests for fixed candidate descriptor creation**
 
 Append to `tests/test_rb_candidate_scoring.py`:
 
@@ -271,7 +273,9 @@ def test_build_candidate_descriptors_skips_terminal_positions():
     assert [descriptor.candidate_token_id for descriptor in descriptors] == [201, 202, 101, 102]
 ```
 
-- [ ] **Step 2: Run the failing test**
+Result 2026-06-13: Added `test_build_candidate_descriptors_skips_terminal_positions` to `tests/test_rb_candidate_scoring.py`.
+
+- [x] **Step 2: Run the failing test**
 
 Run:
 
@@ -281,7 +285,9 @@ python3 -m pytest tests/test_rb_candidate_scoring.py::test_build_candidate_descr
 
 Expected: FAIL because `build_candidate_descriptors` does not exist.
 
-- [ ] **Step 3: Implement descriptor creation**
+Result 2026-06-13: Docker command failed as expected during collection with `ImportError: cannot import name 'build_candidate_descriptors'`.
+
+- [x] **Step 3: Implement descriptor creation**
 
 Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
 
@@ -320,7 +326,9 @@ def build_candidate_descriptors(
     return descriptors
 ```
 
-- [ ] **Step 4: Run descriptor tests**
+Result 2026-06-13: Added `build_candidate_descriptors(...)`. Implementation derives `prompt_length` when absent, skips terminal response positions, and creates one descriptor per selected top-m token.
+
+- [x] **Step 4: Run descriptor tests**
 
 Run:
 
@@ -329,6 +337,8 @@ python3 -m pytest tests/test_rb_candidate_scoring.py -q
 ```
 
 Expected: PASS.
+
+Result 2026-06-13: Docker command passed: `4 passed, 25 warnings in 14.83s`.
 
 - [ ] **Step 5: Commit**
 
