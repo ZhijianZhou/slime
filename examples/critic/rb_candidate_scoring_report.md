@@ -1,0 +1,12 @@
+# RB Candidate Scoring Optimization Report
+
+## Route Gate
+
+- Context parallel size: `1` for the Qwen3-4B critic scripts checked:
+  - `examples/critic/scripts/run-qwen3-4B-critic-warmup.sh:96`
+  - `examples/critic/scripts/run-qwen3-4B-kvariance-probe.sh:76`
+  - `examples/critic/scripts/run-qwen3-4B-rollout-dump.sh:98`
+- `AttnMaskType.arbitrary` available: yes, container Megatron reports `<AttnMaskType.arbitrary: 5>`.
+- TE attention accepts custom mask without bypass: yes. `TEDotProductAttention.forward` takes `attention_mask` and passes it into TE `super().forward(...)` with `attn_mask_type=attn_mask_type.name`.
+- Minimal mask-effect test: direct TE `DotProductAttention(attn_mask_type="arbitrary")` on CUDA returned output shape `(3, 1, 8)` and `max_diff=2.8125` between unmasked and masked arbitrary-mask runs.
+- Decision: `PATH_A_TREE_MASK`.

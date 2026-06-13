@@ -433,7 +433,7 @@ Expected: PASS.
 
 Result 2026-06-13: First docker run failed: `passes_bf16_gate` was false because the max error printed as `0.0040000000000000036`. Root cause was float representation at the exact `4e-3` boundary. After changing the comparison to `max_error <= atol + 1e-12`, docker command passed: `5 passed, 25 warnings in 15.17s`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 Run:
 
@@ -441,6 +441,8 @@ Run:
 git add slime/backends/megatron_utils/rb_candidate_scoring.py tests/test_rb_candidate_scoring.py
 git commit -m "test: add rb scorer value comparison gates"
 ```
+
+Result 2026-06-13: Commit succeeded: `7c12c1fa test: add rb scorer value comparison gates`.
 
 ---
 
@@ -450,7 +452,7 @@ git commit -m "test: add rb scorer value comparison gates"
 - Create: `examples/critic/rb_scoring_benchmark.py`
 - Modify: `examples/critic/rb_candidate_scoring_report.md`
 
-- [ ] **Step 1: Record CP values from launch scripts**
+- [x] **Step 1: Record CP values from launch scripts**
 
 Run:
 
@@ -460,7 +462,9 @@ rg -n -- '--context-parallel-size|CONTEXT_PARALLEL|CP_SIZE' examples/critic exam
 
 Expected: output identifies whether Qwen3-4B/8B critic scripts use CP=1 or a larger value.
 
-- [ ] **Step 2: Inspect Megatron/TE arbitrary mask support inside the container**
+Result 2026-06-13: Original command order treated `-S` as a path and exited 2, but showed useful matches. Clean rerun with `rg -n -S -- ... examples/critic examples` exited 0. Critic Qwen3-4B scripts all use CP=1: `run-qwen3-4B-critic-warmup.sh:96`, `run-qwen3-4B-kvariance-probe.sh:76`, and `run-qwen3-4B-rollout-dump.sh:98`.
+
+- [x] **Step 2: Inspect Megatron/TE arbitrary mask support inside the container**
 
 Run inside the same docker image used for slime experiments:
 
@@ -474,7 +478,9 @@ PY'
 
 Expected: `arbitrary` appears in `AttnMaskType` if Path A may be possible.
 
-- [ ] **Step 3: Locate the TE attention forward signature**
+Result 2026-06-13: Docker command exited 0. `AttnMaskType` members include `<AttnMaskType.arbitrary: 5>` and `has arbitrary: True`.
+
+- [x] **Step 3: Locate the TE attention forward signature**
 
 Run:
 
@@ -501,7 +507,9 @@ PY'
 
 Expected: file paths for `transformer_engine.py` and `gpt_layer_specs.py`.
 
-- [ ] **Step 4: Write route decision to report**
+Result 2026-06-13: `megatron.__file__` is `None` because Megatron is installed as a namespace/editable package. Located files via module imports instead: `/root/Megatron-LM/megatron/core/extensions/transformer_engine.py` and `/root/Megatron-LM/megatron/core/models/gpt/gpt_layer_specs.py`. `TEDotProductAttention.forward` accepts `attention_mask: Optional[Tensor]` and passes it to TE `super().forward(...)` with `attn_mask_type=attn_mask_type.name`. TE `DotProductAttention.forward` signature accepts `attention_mask` and `attn_mask_type`; docstring says arbitrary masks must broadcast to `[batch_size, num_heads, max_seqlen_q, max_seqlen_kv]`. Minimal CUDA test with direct TE `DotProductAttention(attn_mask_type="arbitrary")` succeeded: output shape `(3, 1, 8)`, `max_diff=2.8125` between unmasked and masked arbitrary-mask runs, `mask_effective=True`.
+
+- [x] **Step 4: Write route decision to report**
 
 Create or update `examples/critic/rb_candidate_scoring_report.md` with:
 
@@ -515,6 +523,8 @@ Create or update `examples/critic/rb_candidate_scoring_report.md` with:
 - TE attention accepts custom mask without bypass:
 - Decision: `PATH_A_TREE_MASK` or `PATH_B_SGLANG_CRITIC`
 ```
+
+Result 2026-06-13: Created `examples/critic/rb_candidate_scoring_report.md`. Route decision is `PATH_A_TREE_MASK` because CP=1 and direct TE arbitrary-mask CUDA test showed `mask_effective=True`.
 
 - [ ] **Step 5: Commit route report**
 
