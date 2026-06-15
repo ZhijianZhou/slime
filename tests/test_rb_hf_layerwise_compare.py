@@ -1,15 +1,18 @@
 import torch
 
 from examples.critic.rb_hf_layerwise_compare import (
+    compare_manual_qk_norm_outputs,
     compare_hf_layer_outputs,
     compare_hf_fused_submodule_outputs,
     compare_hf_submodule_outputs,
     manual_rmsnorm_vector,
+    manual_rmsnorm_heads_flat,
     pack_hf_fc1_to_megatron_local,
     pack_hf_head_norm_to_megatron_local,
     pack_hf_qkv_to_megatron_local,
     select_megatron_owner_trace,
     summarize_layer_errors,
+    unpack_megatron_qkv_local,
 )
 
 
@@ -139,6 +142,35 @@ def test_manual_rmsnorm_vector_matches_qwen3_formula():
     assert torch.allclose(output, torch.tensor([3.0 * expected_scale, 8.0 * expected_scale]))
 
 
+def test_unpack_megatron_qkv_local_returns_q_and_k_heads():
+    packed = torch.tensor([1.0, 2.0, 3.0, 4.0, 101.0, 102.0, 201.0, 202.0])
+
+    q, k = unpack_megatron_qkv_local(
+        packed,
+        num_attention_heads=4,
+        num_query_groups=2,
+        head_dim=2,
+        tp_size=2,
+    )
+
+    assert q.tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert k.tolist() == [101.0, 102.0]
+
+
+def test_manual_rmsnorm_heads_flat_normalizes_each_head():
+    output = manual_rmsnorm_heads_flat(
+        torch.tensor([3.0, 4.0, 5.0, 12.0]),
+        torch.tensor([1.0, 2.0]),
+        head_dim=2,
+        eps=1e-6,
+        output_dtype=torch.float32,
+    )
+
+    expected0 = torch.tensor([3.0, 8.0]) * (12.5 + 1e-6) ** -0.5
+    expected1 = torch.tensor([5.0, 24.0]) * (84.5 + 1e-6) ** -0.5
+    assert torch.allclose(output, torch.cat([expected0, expected1]))
+
+
 def test_pack_hf_qkv_to_megatron_local_uses_grouped_qkv_order():
     q = torch.arange(1, 1 + 8, dtype=torch.float32).reshape(1, 1, 8)
     k = torch.arange(101, 105, dtype=torch.float32).reshape(1, 1, 4)
@@ -230,3 +262,94 @@ def test_compare_hf_fused_submodule_outputs_reports_qkv_and_fc1_rows():
     assert rows[3]["megatron_name"] == "decoder.layers.0.self_attention.q_layernorm"
     assert rows[3]["layout"] == "tp_head_shard"
     assert rows[3]["max_abs_error"] == 0.0
+
+
+def test_compare_manual_qk_norm_outputs_uses_megatron_qkv_inputs():
+    traces = [
+        {
+            "read_index": 0,
+            "rank": {"tp_rank": 0},
+            "submodules": [
+                {
+                    "name": "decoder.layers.0.self_attention.linear_qkv",
+                    "output_read_vector": [3.0, 4.0, 5.0, 12.0, 7.0, 24.0, 0.0, 0.0],
+                    "output_read_metadata": {"tp_rank": 0, "tp_size": 2, "owns_read_position": True},
+                },
+                {
+                    "name": "decoder.layers.0.self_attention.q_layernorm",
+                    "output_read_vector": manual_rmsnorm_heads_flat(
+                        torch.tensor([3.0, 4.0, 5.0, 12.0]),
+                        torch.tensor([1.0, 2.0]),
+                        head_dim=2,
+                        eps=1e-6,
+                        output_dtype=torch.float32,
+                    ).tolist(),
+                    "output_read_metadata": {"tp_rank": 0, "tp_size": 2, "owns_read_position": True},
+                },
+                {
+                    "name": "decoder.layers.0.self_attention.k_layernorm",
+                    "output_read_vector": manual_rmsnorm_heads_flat(
+                        torch.tensor([7.0, 24.0]),
+                        torch.tensor([1.0, 2.0]),
+                        head_dim=2,
+                        eps=1e-6,
+                        output_dtype=torch.float32,
+                    ).tolist(),
+                    "output_read_metadata": {"tp_rank": 0, "tp_size": 2, "owns_read_position": True},
+                },
+            ],
+        }
+    ]
+    submodule_outputs = {
+        "model.layers.0.self_attn.q_norm": {"weight": torch.tensor([1.0, 2.0]), "eps": 1e-6},
+        "model.layers.0.self_attn.k_norm": {"weight": torch.tensor([1.0, 2.0]), "eps": 1e-6},
+    }
+
+    rows = compare_manual_qk_norm_outputs(
+        traces,
+        submodule_outputs,
+        num_attention_heads=4,
+        num_query_groups=2,
+        head_dim=2,
+    )
+
+    assert [row["norm"] for row in rows] == ["q_norm", "k_norm"]
+    assert rows[0]["input_source"] == "megatron_linear_qkv"
+    assert rows[0]["max_abs_error"] == 0.0
+    assert rows[1]["max_abs_error"] == 0.0
+
+
+def test_compare_manual_qk_norm_outputs_can_emit_bf16_mode():
+    traces = [
+        {
+            "read_index": 0,
+            "rank": {"tp_rank": 0},
+            "submodules": [
+                {
+                    "name": "decoder.layers.0.self_attention.linear_qkv",
+                    "output_read_vector": [3.0, 4.0, 5.0, 12.0, 7.0, 24.0, 0.0, 0.0],
+                    "output_read_metadata": {"tp_rank": 0, "tp_size": 2, "owns_read_position": True},
+                },
+                {
+                    "name": "decoder.layers.0.self_attention.q_layernorm",
+                    "output_read_vector": [0.0, 0.0, 0.0, 0.0],
+                    "output_read_metadata": {"tp_rank": 0, "tp_size": 2, "owns_read_position": True},
+                },
+            ],
+        }
+    ]
+    submodule_outputs = {
+        "model.layers.0.self_attn.q_norm": {"weight": torch.tensor([1.0, 2.0]), "eps": 1e-6},
+        "model.layers.0.self_attn.k_norm": {"weight": torch.tensor([1.0, 2.0]), "eps": 1e-6},
+    }
+
+    rows = compare_manual_qk_norm_outputs(
+        traces,
+        submodule_outputs,
+        num_attention_heads=4,
+        num_query_groups=2,
+        head_dim=2,
+        output_dtypes=(torch.float32, torch.bfloat16),
+    )
+
+    assert [row["layout"] for row in rows] == ["manual_fp32_rmsnorm", "manual_bf16_rmsnorm"]

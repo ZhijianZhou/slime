@@ -60,6 +60,20 @@ def manual_rmsnorm_vector(
     return weight * hidden.to(output_dtype)
 
 
+def manual_rmsnorm_heads_flat(
+    vector: torch.Tensor,
+    weight: torch.Tensor,
+    *,
+    head_dim: int,
+    eps: float,
+    output_dtype: torch.dtype,
+) -> torch.Tensor:
+    heads = vector.detach().float().reshape(-1, int(head_dim))
+    variance = heads.pow(2).mean(-1, keepdim=True)
+    normalized = heads * torch.rsqrt(variance + float(eps))
+    return (weight.to(normalized.device) * normalized.to(output_dtype)).reshape(-1)
+
+
 def _hook_output_tensor(output: Any) -> torch.Tensor:
     if isinstance(output, tuple):
         output = output[0]
@@ -308,6 +322,24 @@ def pack_hf_qkv_to_megatron_local(
     return torch.cat(packed_groups, dim=0)
 
 
+def unpack_megatron_qkv_local(
+    packed_qkv: torch.Tensor,
+    *,
+    num_attention_heads: int,
+    num_query_groups: int,
+    head_dim: int,
+    tp_size: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    q_per_group = int(num_attention_heads) // int(num_query_groups)
+    groups_per_tp = int(num_query_groups) // int(tp_size)
+    group_width = (q_per_group + 2) * int(head_dim)
+    groups = packed_qkv.detach().float().reshape(groups_per_tp, group_width)
+    q_values = groups[:, : q_per_group * int(head_dim)].reshape(-1)
+    k_start = q_per_group * int(head_dim)
+    k_values = groups[:, k_start : k_start + int(head_dim)].reshape(-1)
+    return q_values, k_values
+
+
 def pack_hf_fc1_to_megatron_local(
     gate_proj: torch.Tensor,
     up_proj: torch.Tensor,
@@ -433,6 +465,78 @@ def compare_hf_fused_submodule_outputs(
     return rows
 
 
+def _find_trace_submodule(trace: dict[str, Any], suffix: str) -> dict[str, Any] | None:
+    for submodule in trace.get("submodules", []):
+        if str(submodule.get("name", "")).endswith(suffix):
+            return submodule
+    return None
+
+
+def compare_manual_qk_norm_outputs(
+    traces: list[dict[str, Any]],
+    submodule_outputs: dict[str, dict[str, torch.Tensor]],
+    *,
+    num_attention_heads: int,
+    num_query_groups: int,
+    head_dim: int,
+    output_dtypes: tuple[torch.dtype, ...] = (torch.float32,),
+) -> list[dict[str, Any]]:
+    rows = []
+    for trace in traces:
+        qkv_submodule = _find_trace_submodule(trace, ".self_attention.linear_qkv")
+        if qkv_submodule is None or qkv_submodule.get("output_read_vector") is None:
+            continue
+        qkv_metadata = qkv_submodule.get("output_read_metadata", {})
+        if not qkv_metadata.get("owns_read_position"):
+            continue
+
+        layer_index = _megatron_layer_index(str(qkv_submodule["name"]))
+        tp_rank = int(qkv_metadata.get("tp_rank", trace.get("rank", {}).get("tp_rank", 0)))
+        tp_size = int(qkv_metadata.get("tp_size", 1))
+        q_input, k_input = unpack_megatron_qkv_local(
+            torch.tensor(qkv_submodule["output_read_vector"], dtype=torch.float32),
+            num_attention_heads=num_attention_heads,
+            num_query_groups=num_query_groups,
+            head_dim=head_dim,
+            tp_size=tp_size,
+        )
+        for norm_name, suffix, norm_input in [
+            ("q_norm", ".self_attention.q_layernorm", q_input),
+            ("k_norm", ".self_attention.k_layernorm", k_input),
+        ]:
+            norm_submodule = _find_trace_submodule(trace, suffix)
+            if norm_submodule is None or norm_submodule.get("output_read_vector") is None:
+                continue
+            norm_metadata = norm_submodule.get("output_read_metadata", {})
+            if not norm_metadata.get("owns_read_position"):
+                continue
+            hf_norm = submodule_outputs[f"model.layers.{layer_index}.self_attn.{norm_name}"]
+            for output_dtype in output_dtypes:
+                manual = manual_rmsnorm_heads_flat(
+                    norm_input,
+                    hf_norm["weight"],
+                    head_dim=head_dim,
+                    eps=float(hf_norm["eps"]),
+                    output_dtype=output_dtype,
+                )
+                dtype_name = "bf16" if output_dtype is torch.bfloat16 else "fp32"
+                rows.append(
+                    {
+                        "megatron_name": norm_submodule["name"],
+                        "norm": norm_name,
+                        "input_source": "megatron_linear_qkv",
+                        "layout": f"manual_{dtype_name}_rmsnorm",
+                        "tp_rank": tp_rank,
+                        "tp_size": tp_size,
+                        "input_shape": list(norm_input.shape),
+                        "manual_shape": list(manual.shape),
+                        "megatron_shape": norm_submodule.get("output_shape"),
+                        **tensor_error(norm_submodule["output_read_vector"], manual),
+                    }
+                )
+    return rows
+
+
 def summarize_layer_errors(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if not rows:
         return {"num_layers": 0, "max_layer_abs_error": None, "mean_layer_abs_error": None, "first_layer": None}
@@ -494,6 +598,14 @@ def main() -> None:
         num_query_groups=num_query_groups,
         head_dim=head_dim,
     )
+    manual_qk_norm_rows = compare_manual_qk_norm_outputs(
+        traces,
+        submodule_outputs,
+        num_attention_heads=num_attention_heads,
+        num_query_groups=num_query_groups,
+        head_dim=head_dim,
+        output_dtypes=(torch.float32, torch.bfloat16),
+    )
     hf_value = float(outputs.logits.reshape(-1)[0].detach().float().cpu())
     megatron_value = float(owner_trace["final_value"])
     summary = {
@@ -512,6 +624,7 @@ def main() -> None:
         "final_abs_error": abs(megatron_value - hf_value),
         "submodule_summary": summarize_layer_errors(submodule_rows),
         "fused_summary": summarize_layer_errors(fused_rows),
+        "manual_qk_norm_summary": summarize_layer_errors(manual_qk_norm_rows),
     }
 
     with (output_dir / "rb_hf_layerwise_compare_layers.jsonl").open("w", encoding="utf-8") as handle:
@@ -522,6 +635,9 @@ def main() -> None:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     with (output_dir / "rb_hf_layerwise_compare_fused.jsonl").open("w", encoding="utf-8") as handle:
         for row in fused_rows:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    with (output_dir / "rb_hf_layerwise_compare_manual_qk_norm.jsonl").open("w", encoding="utf-8") as handle:
+        for row in manual_qk_norm_rows:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     (output_dir / "rb_hf_layerwise_compare_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n",
