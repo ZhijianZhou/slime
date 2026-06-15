@@ -14,6 +14,7 @@ from examples.critic.rb_sglang_cache_baseline import (
     skipped_compare_summary,
     compare_scored_rows,
     compute_rb_values,
+    compare_or_skip_rows,
     score_requests,
     split_requests_by_endpoint,
 )
@@ -369,6 +370,20 @@ def test_compare_scored_rows_reports_value_differences_by_candidate_key():
     assert summary["num_values"] == 2
     assert summary["max_abs_error"] == pytest.approx(0.02)
     assert summary["passes_gate"] is False
+
+
+def test_compare_or_skip_rows_marks_grouped_flush_baseline_not_run():
+    rows, summary = compare_or_skip_rows(
+        [],
+        [{"sample_index": 0, "response_index": 0, "candidate_index": 0, "served_value": 1.0}],
+        left_name="grouped_flush",
+        right_name="grouped_cache",
+        atol=0.0,
+        skip=True,
+    )
+
+    assert rows == []
+    assert summary == skipped_compare_summary("grouped_flush")
 
 
 def test_compute_rb_values_uses_topm_mass_and_base_tail():

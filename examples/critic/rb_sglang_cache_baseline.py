@@ -463,6 +463,26 @@ def compare_scored_rows(
     return rows, summary
 
 
+def compare_or_skip_rows(
+    left_rows: list[dict[str, Any]],
+    right_rows: list[dict[str, Any]],
+    *,
+    left_name: str,
+    right_name: str,
+    atol: float,
+    skip: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if skip:
+        return [], skipped_compare_summary(left_name)
+    return compare_scored_rows(
+        left_rows,
+        right_rows,
+        left_name=left_name,
+        right_name=right_name,
+        atol=atol,
+    )
+
+
 def compute_rb_values(
     samples: list[dict[str, Any]],
     candidate_rows: list[dict[str, Any]],
@@ -561,6 +581,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-samples", type=int)
     parser.add_argument("--max-response-positions-per-sample", type=int)
     parser.add_argument("--skip-naive", action="store_true")
+    parser.add_argument("--skip-grouped-flush", action="store_true")
     parser.add_argument("--use-session", action="store_true")
     parser.add_argument("--reuse-base-from-candidates", action="store_true")
     parser.add_argument("--bulk-full-prompts", action="store_true")
@@ -646,16 +667,20 @@ def main() -> None:
         )
         naive_seconds = time.perf_counter() - start
 
-    start = time.perf_counter()
-    grouped_flush_rows = score_requests(
-        args.endpoint,
-        grouped_requests,
-        timeout=args.timeout,
-        flush_before_each=True,
-        session=http_session,
-        concurrency=1,
-    )
-    grouped_flush_seconds = time.perf_counter() - start
+    if args.skip_grouped_flush:
+        grouped_flush_rows = []
+        grouped_flush_seconds = 0.0
+    else:
+        start = time.perf_counter()
+        grouped_flush_rows = score_requests(
+            args.endpoint,
+            grouped_requests,
+            timeout=args.timeout,
+            flush_before_each=True,
+            session=http_session,
+            concurrency=1,
+        )
+        grouped_flush_seconds = time.perf_counter() - start
 
     for endpoint in optimized_endpoints:
         flush_score_cache(endpoint, timeout=args.timeout)
@@ -733,15 +758,16 @@ def main() -> None:
             right_name="grouped_cache",
             atol=args.atol,
         )
-    cache_candidate_compare_rows, cache_candidate_compare_summary = compare_scored_rows(
+    cache_candidate_compare_rows, cache_candidate_compare_summary = compare_or_skip_rows(
         grouped_flush_rows,
         grouped_cache_rows,
         left_name="grouped_flush",
         right_name="grouped_cache",
         atol=args.atol,
+        skip=bool(args.skip_grouped_flush),
     )
     naive_rb_rows = [] if args.skip_naive else compute_rb_values(samples, naive_rows, base_rows)
-    grouped_flush_rb_rows = compute_rb_values(samples, grouped_flush_rows, base_rows)
+    grouped_flush_rb_rows = [] if args.skip_grouped_flush else compute_rb_values(samples, grouped_flush_rows, base_rows)
     grouped_cache_rb_rows = compute_rb_values(samples, grouped_cache_rows, base_rows)
     if args.skip_naive:
         single_item_rb_compare_rows = []
@@ -754,13 +780,17 @@ def main() -> None:
             right_name="grouped_cache",
             atol=args.atol,
         )
-    cache_rb_compare_rows, cache_rb_compare_summary = compare_rb_rows(
-        grouped_flush_rb_rows,
-        grouped_cache_rb_rows,
-        left_name="grouped_flush",
-        right_name="grouped_cache",
-        atol=args.atol,
-    )
+    if args.skip_grouped_flush:
+        cache_rb_compare_rows = []
+        cache_rb_compare_summary = skipped_compare_summary("grouped_flush_rb")
+    else:
+        cache_rb_compare_rows, cache_rb_compare_summary = compare_rb_rows(
+            grouped_flush_rb_rows,
+            grouped_cache_rb_rows,
+            left_name="grouped_flush",
+            right_name="grouped_cache",
+            atol=args.atol,
+        )
 
     summary = {
         "endpoint": args.endpoint,
@@ -796,6 +826,7 @@ def main() -> None:
         "reuse_base_from_candidates": bool(args.reuse_base_from_candidates),
         **base_reuse_summary,
         "skip_naive": bool(args.skip_naive),
+        "skip_grouped_flush": bool(args.skip_grouped_flush),
         "use_session": bool(args.use_session),
         "concurrency": int(args.concurrency),
         "full_naive_seconds": None if args.skip_naive else naive_seconds + base_seconds,
