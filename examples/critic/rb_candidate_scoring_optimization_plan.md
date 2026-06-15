@@ -2,22 +2,77 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build and verify an optimized RB candidate-value scorer that is numerically equivalent to the existing k-variance probe oracle while materially faster on full-token candidate scoring.
+**Goal:** Build and verify Plan B': an inference-service RB candidate-value scorer that is numerically equivalent to the existing k-variance probe oracle and gets its speedup from prefix sharing / RadixAttention.
 
-**Architecture:** Keep `examples/critic/k_variance_probe.py` as the correctness oracle. Add a separate optimized scorer and benchmark harness that runs the same fixed `(trajectory, response_position, candidate_token)` set through the probe path and the optimized path, then reports value error and speedup. Do not integrate advantage computation or start training in this phase.
+**Architecture:** Keep `examples/critic/k_variance_probe.py` as the correctness oracle. Treat RB candidate scoring as a no-grad inference workload, served by a critic value/reward model with LAST pooling; offline scoring uses a fixed critic checkpoint and rollout dumps, while live training later only adds critic-to-scorer weight synchronization. Plan A tree-mask remains as a disabled/fallback path because it is not oracle-equivalent in the current TE backend.
 
-**Tech Stack:** slime, Megatron critic forward path, PyTorch, Ray actor value probing, optional Megatron/TransformerEngine arbitrary attention mask, pytest.
+**Tech Stack:** slime, SGLang scoring service, Qwen3 reward/value model, Megatron-to-HF/SGLang checkpoint conversion, PyTorch, Ray/Megatron probe oracle, pytest.
 
 ---
 
 ## Scope
 
-This plan intentionally does **not** implement RB advantage injection or long training. The only decision this phase must answer is:
+This plan intentionally does **not** implement RB advantage injection or long training. The current mainline decision this phase must answer is:
 
-1. Can an optimized full-token / tree-mask candidate scorer reproduce the probe value `V_theta(s_t oplus k)` within bf16 tolerance?
-2. Is it faster than the existing naive probe path on the same candidate set?
+1. Can a served critic scorer reproduce the probe value `V_theta(s_t oplus k)` within tolerance on the same fixed `(trajectory, response_position, candidate_token)` set?
+2. Can the scorer batch candidates so prefix sharing makes candidate scoring materially faster than naive per-candidate probe forward?
 
-The existing probe is the oracle. If optimized scoring does not match the probe, the optimized backend remains disabled.
+The existing probe is the oracle. If served scoring does not match the probe, Plan B' stops at Phase 2 parity and the served backend remains disabled.
+
+## Current Mainline: Plan B' Inference Scoring Service
+
+Status 2026-06-15: Plan B' is now the active route. RB candidate scoring is a detached no-grad forward pass, so the engineering target is a prefix-sharing inference scorer rather than an in-training arbitrary-mask forward. Offline scoring is the primary path; live PPO integration is a later extension that only adds a critic weight-sync line.
+
+### Plan A Status: Disabled / Fallback Only
+
+Plan A tree-mask is **not** the current route. It remains in this document as historical evidence and fallback code, but no further tree-mask optimization should be started unless a human explicitly reopens it. Evidence:
+
+- `tree_mask_truncated_smoke`: `speedup=2.1540`, `max_abs_error=0.015625`, `passes_bf16_gate=false`.
+- `tree_mask_no_env`: default TE backend cannot run the arbitrary-mask input (`No dot product attention backend is available`).
+- `tree_mask_unfused`: runs fast (`speedup=3.1341`) but fails parity (`max_abs_error=0.015625`).
+- `causal_unfused_probe`: even exact causal `[prefix,k,next]` scoring with only `NVTE_UNFUSED_ATTN=1` fails (`max_abs_error=0.017578125`), so the unfused TE backend itself is not oracle-equivalent.
+- `causal_probe` remains a correctness fallback (`max_abs_error=0.0001221` on 128 candidates), but it does not deliver the full prefix-sharing acceleration target.
+
+### Locked Plan B' Semantics
+
+- Served scorer input: submit `[prefix_t, k]`; LAST pooling returns the k-position value. The in-framework oracle may use `[prefix,k,next]` and read k-position because of Megatron value-read conventions, but both paths must represent the same `V_theta(s_t oplus k)`.
+- Alignment: sampled branch checks against `values[t + 1]`; base value uses `values[t]`.
+- D1 tail: `V_RB(s_t)=sum_k pi(k) V_theta(s_t oplus k) + (1 - P(C)) V_theta(s_t)`.
+- D2 live injection later: replace only the centering baseline in selected high-entropy positions; bootstrap remains original `V_theta`; non-selected positions are unchanged.
+- `pi(k)` comes directly from stored `rollout_topm_logprobs`.
+- Entropy subsampling uses fixed per-trajectory N to avoid rank-count divergence in live training.
+- Phase 2 parity is a hard gate: if served values differ from the probe by more than tolerance, do not enter Phase 3.
+
+### Plan B' To-Do
+
+- [ ] **B' Phase 1: Verify top-m rollout data is present.**
+  - Inspect rollout dumps used by the benchmark and confirm `rollout_topm_ids [R,m]`, `rollout_topm_logprobs [R,m]`, `rollout_log_probs [R]`, `tokens`, and `response_lengths` exist.
+  - Sanity check sampled token consistency: when `y_t` appears in top-m, its top-m logprob should match `rollout_log_probs[t]` within tolerance.
+  - Write the exact dump path, shape summary, and sampled-token consistency result in this plan.
+
+- [ ] **B' Phase 2: Build served-critic parity gate.**
+  - Identify the existing Megatron-to-HF/SGLang checkpoint conversion path for Qwen3-4B critic and document the command.
+  - Confirm value head mapping from Megatron critic to SGLang/HF reward model, especially `LinearForLastLayer(1)` / reward head naming.
+  - Start an SGLang scorer using `Qwen3ForRewardModel` / reward model LAST pooling.
+  - Score the same fixed descriptors used by `rb_scoring_benchmark.py` as `[prefix_t,k]` through `/v1/score`.
+  - Compare served values against `examples/critic/k_variance_probe.py` oracle and record `max_abs_error`, `p99_abs_error`, `mean_abs_error`, dtype/backend details, and verdict.
+  - Gate: if `max_abs_error > 1e-2`, stop and debug head mapping / pooling / dtype / position handling before any Phase 3 work.
+
+- [ ] **B' Phase 3: Validate inference batching and prefix sharing.**
+  - Batch candidates by trajectory / GRPO group so nested prefixes are submitted compactly while KV is hot.
+  - Record throughput, latency, candidate count, and any available prefix-cache / KV-hit signal.
+  - Assemble `V_RB` from served candidate values and compare against offline probe-derived `V_RB` on the same descriptors.
+  - Gate: if parity fails, disable served backend; if speedup is absent, tune batching/KV budget before live work.
+
+- [ ] **B' Phase 4: Offline usage only.**
+  - Produce an offline RB value / advantage-scale analysis for the fixed rollout data if requested.
+  - Do not modify PPO training loop in this phase.
+
+- [ ] **B' Optional Live Extension: add only after offline parity and batching pass.**
+  - Add critic-to-scorer weight synchronization.
+  - Add RB D2 advantage injection behind an on/off config.
+  - Verify RB-off is elementwise identical to original PPO.
+  - Run only <=10-step smoke; do not start a long training run.
 
 ## Files
 
@@ -541,7 +596,9 @@ Result 2026-06-13: Commit succeeded: `d0151774 docs: record rb scoring optimizat
 
 ## Task 5A: Implement Path A Tree-Mask Scorer
 
-Only execute this task if Task 4 decides `PATH_A_TREE_MASK`.
+Status 2026-06-15: **disabled / fallback only**. This task was executed far enough to establish that the TE arbitrary/tree-mask path is not numerically equivalent to the probe oracle in the current environment. Do not continue this task unless a human explicitly reopens Plan A. The active mainline is now Plan B' inference-service scoring above.
+
+Historical condition: only execute this task if Task 4 decides `PATH_A_TREE_MASK`.
 
 **Files:**
 - Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
@@ -694,7 +751,9 @@ Result 2026-06-13: Did not commit tree-mask as a passing scorer because it fails
 
 ## Task 5B: Implement Path B SGLang Critic Scorer
 
-Only execute this task if Task 4 decides `PATH_B_SGLANG_CRITIC`.
+Status 2026-06-15: superseded by the revised Plan B' mainline above. The draft HTTP scorer shell below is historical and too thin for the current route because Phase 2 parity must first prove checkpoint conversion, value-head mapping, and LAST pooling semantics against the probe oracle.
+
+Historical condition: only execute this task if Task 4 decides `PATH_B_SGLANG_CRITIC`.
 
 **Files:**
 - Modify: `slime/backends/megatron_utils/rb_candidate_scoring.py`
