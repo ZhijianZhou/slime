@@ -47,6 +47,19 @@ def tensor_error(reference: list[float], candidate: torch.Tensor) -> dict[str, f
     }
 
 
+def manual_rmsnorm_vector(
+    vector: list[float],
+    weight: torch.Tensor,
+    eps: float,
+    *,
+    output_dtype: torch.dtype,
+) -> torch.Tensor:
+    hidden = torch.tensor(vector, dtype=torch.float32, device=weight.device)
+    variance = hidden.pow(2).mean(-1, keepdim=True)
+    hidden = hidden * torch.rsqrt(variance + float(eps))
+    return weight * hidden.to(output_dtype)
+
+
 def _hook_output_tensor(output: Any) -> torch.Tensor:
     if isinstance(output, tuple):
         output = output[0]
@@ -97,10 +110,16 @@ def capture_hf_layer_outputs(
 
     def make_named_hook(name: str):
         def hook(_module, inputs, kwargs, output):
-            submodule_outputs[name] = {
+            row = {
                 "input": _hook_input_tensor(inputs, kwargs).detach(),
                 "output": _hook_output_tensor(output).detach(),
             }
+            weight = getattr(_module, "weight", None)
+            eps = getattr(_module, "variance_epsilon", getattr(_module, "eps", None))
+            if weight is not None and eps is not None:
+                row["weight"] = weight.detach()
+                row["eps"] = float(eps)
+            submodule_outputs[name] = row
 
         return hook
 
@@ -186,6 +205,27 @@ def compare_hf_submodule_outputs(
             submodule.get("output_read_vector", read_vector),
             _read_hf_vector(hf_output, read_index),
         )
+        manual_error = {"max_abs_error": None, "mean_abs_error": None}
+        placeholder_error = {"max_abs_error": None, "mean_abs_error": None}
+        if (
+            submodule.get("input_read_vector") is not None
+            and "weight" in hf_tensors
+            and "eps" in hf_tensors
+        ):
+            manual_output = manual_rmsnorm_vector(
+                submodule["input_read_vector"],
+                hf_tensors["weight"],
+                float(hf_tensors["eps"]),
+                output_dtype=hf_output.dtype,
+            )
+            manual_error = tensor_error(
+                manual_output.detach().float().cpu().tolist(),
+                _read_hf_vector(hf_output, read_index),
+            )
+            placeholder_error = tensor_error(
+                submodule.get("output_read_vector", read_vector),
+                manual_output,
+            )
         rows.append(
             {
                 "megatron_name": submodule["name"],
@@ -198,6 +238,10 @@ def compare_hf_submodule_outputs(
                 "input_mean_abs_error": input_error["mean_abs_error"],
                 "output_max_abs_error": output_error["max_abs_error"],
                 "output_mean_abs_error": output_error["mean_abs_error"],
+                "manual_rmsnorm_max_abs_error": manual_error["max_abs_error"],
+                "manual_rmsnorm_mean_abs_error": manual_error["mean_abs_error"],
+                "placeholder_vs_manual_max_abs_error": placeholder_error["max_abs_error"],
+                "placeholder_vs_manual_mean_abs_error": placeholder_error["mean_abs_error"],
                 "max_abs_error": output_error["max_abs_error"],
                 "mean_abs_error": output_error["mean_abs_error"],
             }

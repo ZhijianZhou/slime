@@ -3,6 +3,7 @@ import torch
 from examples.critic.rb_hf_layerwise_compare import (
     compare_hf_layer_outputs,
     compare_hf_submodule_outputs,
+    manual_rmsnorm_vector,
     select_megatron_owner_trace,
     summarize_layer_errors,
 )
@@ -94,6 +95,8 @@ def test_compare_hf_submodule_outputs_maps_megatron_names_to_hf_names():
         "model.layers.0.input_layernorm": {
             "input": torch.tensor([[[0.0, 0.0], [0.75, 2.0]]]),
             "output": torch.tensor([[[0.0, 0.0], [1.25, 2.0]]]),
+            "weight": torch.ones(2),
+            "eps": 1e-6,
         },
         "model.layers.0.self_attn": {
             "input": torch.tensor([[[0.0, 0.0], [2.5, 4.0]]]),
@@ -120,4 +123,13 @@ def test_compare_hf_submodule_outputs_maps_megatron_names_to_hf_names():
     assert rows[0]["max_abs_error"] == 0.25
     assert rows[0]["input_max_abs_error"] == 0.25
     assert rows[0]["output_max_abs_error"] == 0.25
+    assert rows[0]["manual_rmsnorm_max_abs_error"] is not None
+    assert rows[0]["placeholder_vs_manual_max_abs_error"] is not None
     assert rows[-1]["mean_abs_error"] == 0.5
+
+
+def test_manual_rmsnorm_vector_matches_qwen3_formula():
+    output = manual_rmsnorm_vector([3.0, 4.0], torch.tensor([1.0, 2.0]), 1e-6, output_dtype=torch.float32)
+
+    expected_scale = (12.5 + 1e-6) ** -0.5
+    assert torch.allclose(output, torch.tensor([3.0 * expected_scale, 8.0 * expected_scale]))
