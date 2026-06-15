@@ -205,12 +205,12 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Sequential implementation plan, not executed yet:
 
-  0. **No-RB sampled-sequence value baseline.**
-     - Add a baseline mode that scores only the real sampled trajectories, with no top-m candidate scoring and no RB assembly. This measures the critic time already needed to compute values on the actual sampled token sequence.
-     - Input shape: for each selected rollout sample, submit the real `tokens[:prompt_length + response_length]` or the same sampled-sequence span used by the existing critic value path; do not expand by candidates and do not read `rollout_topm_ids`.
-     - Output metrics: `sampled_sequence_num_requests`, `sampled_sequence_num_tokens`, `sampled_sequence_seconds`, `tokens_per_second`, and if using `/v1/score` LAST pooling only, also record whether the mode measures full-sequence value cost or only terminal-value score cost. The report must state this distinction explicitly.
-     - Preferred exact baseline if available: reuse the existing Megatron/slime critic `forward_only` value path for the real rollout batch, because training normally needs per-token values rather than only LAST values. If using SGLang `/v1/score` first for convenience, label it as a served terminal-value proxy, not the PPO critic-value cost.
-     - Comparison table: report `sampled_sequence_seconds` alongside RB candidate-only seconds, RB base seconds, and full RB seconds. This answers how much extra wall time RB candidate scoring adds over ordinary critic value computation when top-m is disabled.
+  0. **No-RB sampled-sequence value baselines.**
+     - Add two no-RB baselines that score only real sampled trajectories, with no top-m candidate scoring and no RB assembly. Both baselines use the same selected rollout samples so their timings can be compared against RB candidate/base/full seconds.
+     - **Baseline1: Megatron/slime per-token critic values.** Reuse the existing critic `forward_only` value path for the real rollout batch, because PPO training needs per-token values. Input shape is the real `tokens[:prompt_length + response_length]` span or the exact span used by the current critic value path. Output metrics: `baseline1_megatron_num_sequences`, `baseline1_megatron_num_tokens`, `baseline1_megatron_seconds`, `baseline1_megatron_tokens_per_second`, and any packed/THD batch shape metadata needed to reproduce the timing.
+     - **Baseline2: SGLang served terminal-value proxy.** Use `/v1/score` with the same real sampled sequence prefix but LAST pooling only. This measures served scorer overhead for real trajectories, not PPO's per-token value cost. Output metrics: `baseline2_sglang_num_requests`, `baseline2_sglang_num_tokens`, `baseline2_sglang_seconds`, `baseline2_sglang_tokens_per_second`, deterministic serving flags, and cache mode.
+     - Do not read `rollout_topm_ids` or expand by candidate tokens in either baseline. If a baseline needs response positions for filtering, it may read `response_length`, `tokens`, and `prompt_length` only.
+     - Comparison table: report Baseline1 and Baseline2 side by side with RB candidate-only seconds, RB base seconds, and full RB seconds. This answers two different questions: Baseline1 estimates the ordinary PPO critic-value cost without RB; Baseline2 estimates the cheapest served-score proxy for real sampled trajectories.
 
   1. **Measurement hygiene and full-RB timing.**
      - Extend `examples/critic/rb_sglang_cache_baseline.py` summary with explicit `full_naive_seconds = naive_seconds + base_seconds`, `full_grouped_cache_seconds = grouped_cache_seconds + base_seconds`, and `full_speedup = full_naive_seconds / full_grouped_cache_seconds`.
