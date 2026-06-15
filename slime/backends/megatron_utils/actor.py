@@ -36,6 +36,7 @@ from .loss import compute_advantages_and_returns, get_log_probs_and_entropy, get
 from .model import forward_only, initialize_model_and_optimizer, save, train
 from .rb_candidate_scoring import (
     ArbitraryProbeShapeCandidateValueScorer,
+    CausalMaskProbeShapeCandidateValueScorer,
     CausalProbeShapeCandidateValueScorer,
     TreeMaskCandidateValueScorer,
     build_candidate_descriptors,
@@ -564,6 +565,8 @@ class MegatronTrainRayActor(TrainRayActor):
             backend = getattr(self.args, "rb_candidate_backend", "tree_mask")
             if backend == "arbitrary_probe":
                 scorer = ArbitraryProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "causal_mask_probe":
+                scorer = CausalMaskProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_probe":
                 scorer = CausalProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "tree_mask":

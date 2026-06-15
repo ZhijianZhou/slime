@@ -44,7 +44,11 @@ def add_benchmark_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
     group.add_argument("--benchmark-groups-per-target", type=int, default=1)
     group.add_argument("--benchmark-positions-per-sample", type=int, default=8)
     group.add_argument("--benchmark-topm", type=int, default=10)
-    group.add_argument("--benchmark-backend", choices=["tree_mask", "arbitrary_probe", "causal_probe"], default="tree_mask")
+    group.add_argument(
+        "--benchmark-backend",
+        choices=["tree_mask", "arbitrary_probe", "causal_mask_probe", "causal_probe"],
+        default="tree_mask",
+    )
     group.add_argument("--benchmark-atol", type=float, default=4e-3)
     return parser
 
