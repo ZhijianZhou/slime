@@ -7,6 +7,7 @@ from examples.critic.rb_sglang_cache_baseline import (
     build_full_sequence_topm_requests,
     build_naive_score_requests,
     build_sampled_sequence_terminal_requests,
+    build_base_rows_with_candidate_reuse,
     summarize_request_workload,
     skipped_compare_summary,
     compare_scored_rows,
@@ -74,6 +75,48 @@ def test_build_base_score_requests_scores_prefix_last_token():
             ],
         }
     ]
+
+
+def test_build_base_rows_with_candidate_reuse_uses_previous_sampled_token_value():
+    samples = [
+        {
+            "tokens": [10, 11, 20, 21, 22],
+            "response_length": 3,
+        }
+    ]
+    grouped_requests = [
+        {"key": (0, 0), "query": [10, 11], "items": [[20], [101]], "records": []},
+        {"key": (0, 1), "query": [10, 11, 20], "items": [[102], [103]], "records": []},
+        {"key": (0, 2), "query": [10, 11, 20, 21], "items": [[104], [105]], "records": []},
+    ]
+    candidate_rows = [
+        {"sample_index": 0, "response_index": 0, "candidate_token_id": 20, "served_value": 2.0},
+        {"sample_index": 0, "response_index": 0, "candidate_token_id": 101, "served_value": 3.0},
+        {"sample_index": 0, "response_index": 1, "candidate_token_id": 102, "served_value": 4.0},
+    ]
+
+    reused_rows, missing_requests, summary = build_base_rows_with_candidate_reuse(
+        samples,
+        candidate_rows,
+        grouped_requests,
+    )
+
+    assert reused_rows == [
+        {
+            "sample_index": 0,
+            "response_index": 1,
+            "candidate_index": -1,
+            "candidate_token_id": 20,
+            "served_value": 2.0,
+            "base_source": "previous_sampled_candidate",
+        }
+    ]
+    assert [request["key"] for request in missing_requests] == [(0, 0), (0, 2)]
+    assert summary == {
+        "base_reuse_hits": 1,
+        "base_reuse_misses": 2,
+        "base_reuse_hit_rate": 1 / 3,
+    }
 
 
 def test_build_full_sequence_topm_requests_uses_every_response_position_top5():
@@ -318,3 +361,92 @@ def test_score_requests_can_flush_before_each_request(monkeypatch):
         "http://score-server/v1/score",
     ]
     assert rows[0]["served_value"] == 1.25
+
+
+def test_score_requests_can_reuse_requests_session(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"scores": [[2.5]]}
+
+    class FakeSession:
+        def post(self, url, *, json=None, timeout=None):
+            calls.append((url, json, timeout, "session"))
+            return FakeResponse()
+
+    rows = score_requests(
+        "http://score-server",
+        [
+            {
+                "query": [10],
+                "items": [[101]],
+                "records": [
+                    {
+                        "sample_index": 0,
+                        "response_index": 1,
+                        "candidate_index": 0,
+                        "oracle_value": 0.0,
+                    }
+                ],
+            }
+        ],
+        timeout=7.0,
+        session=FakeSession(),
+    )
+
+    assert calls == [
+        (
+            "http://score-server/v1/score",
+            {"query": [10], "items": [[101]], "item_first": False},
+            7.0,
+            "session",
+        )
+    ]
+    assert rows[0]["served_value"] == 2.5
+
+
+def test_score_requests_concurrency_preserves_request_order():
+    class FakeResponse:
+        def __init__(self, value):
+            self.value = value
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"scores": [[self.value]]}
+
+    class FakeSession:
+        def post(self, url, *, json=None, timeout=None):
+            return FakeResponse(json["items"][0][0])
+
+    requests_payload = [
+        {
+            "query": [10],
+            "items": [[value]],
+            "records": [
+                {
+                    "sample_index": 0,
+                    "response_index": index,
+                    "candidate_index": 0,
+                    "oracle_value": 0.0,
+                }
+            ],
+        }
+        for index, value in enumerate([103, 101, 102])
+    ]
+
+    rows = score_requests(
+        "http://score-server",
+        requests_payload,
+        timeout=7.0,
+        session=FakeSession(),
+        concurrency=3,
+    )
+
+    assert [row["response_index"] for row in rows] == [0, 1, 2]
+    assert [row["served_value"] for row in rows] == [103.0, 101.0, 102.0]

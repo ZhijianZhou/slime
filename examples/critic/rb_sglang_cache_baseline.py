@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import time
@@ -61,6 +62,56 @@ def build_base_score_requests(grouped_requests: list[dict[str, Any]]) -> list[di
             }
         )
     return requests_payload
+
+
+def build_base_rows_with_candidate_reuse(
+    samples: list[dict[str, Any]],
+    candidate_rows: list[dict[str, Any]],
+    grouped_requests: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    candidate_by_position_token = {
+        (
+            int(row["sample_index"]),
+            int(row["response_index"]),
+            int(row["candidate_token_id"]),
+        ): row
+        for row in candidate_rows
+    }
+    request_by_position = {(int(request["key"][0]), int(request["key"][1])): request for request in grouped_requests}
+
+    reused_rows = []
+    missing_requests = []
+    for sample_index, response_index in sorted(request_by_position):
+        if response_index > 0:
+            sample = samples[sample_index]
+            tokens = list(sample["tokens"])
+            response_length = int(sample["response_length"])
+            prompt_length = len(tokens) - response_length
+            sampled_previous_token = int(tokens[prompt_length + response_index - 1])
+            previous_candidate = candidate_by_position_token.get(
+                (sample_index, response_index - 1, sampled_previous_token)
+            )
+            if previous_candidate is not None:
+                reused_rows.append(
+                    {
+                        "sample_index": sample_index,
+                        "response_index": response_index,
+                        "candidate_index": -1,
+                        "candidate_token_id": sampled_previous_token,
+                        "served_value": float(previous_candidate["served_value"]),
+                        "base_source": "previous_sampled_candidate",
+                    }
+                )
+                continue
+        missing_requests.extend(build_base_score_requests([request_by_position[(sample_index, response_index)]]))
+
+    total = len(reused_rows) + len(missing_requests)
+    summary = {
+        "base_reuse_hits": len(reused_rows),
+        "base_reuse_misses": len(missing_requests),
+        "base_reuse_hit_rate": len(reused_rows) / total if total else None,
+    }
+    return reused_rows, missing_requests, summary
 
 
 def build_full_sequence_topm_requests(
@@ -175,13 +226,16 @@ def score_requests(
     *,
     timeout: float,
     flush_before_each: bool = False,
+    session: requests.Session | None = None,
+    concurrency: int = 1,
 ) -> list[dict[str, Any]]:
-    rows = []
     url = endpoint.rstrip("/") + "/v1/score"
-    for request_payload in requests_payload:
+    post = session.post if session is not None else requests.post
+
+    def score_one(request_payload: dict[str, Any]) -> list[dict[str, Any]]:
         if flush_before_each:
             flush_score_cache(endpoint, timeout=timeout)
-        response = requests.post(
+        response = post(
             url,
             json={
                 "query": request_payload["query"],
@@ -191,7 +245,18 @@ def score_requests(
             timeout=timeout,
         )
         response.raise_for_status()
-        rows.extend(flatten_served_scores(request_payload, response.json()))
+        return flatten_served_scores(request_payload, response.json())
+
+    if concurrency <= 1 or flush_before_each:
+        rows = []
+        for request_payload in requests_payload:
+            rows.extend(score_one(request_payload))
+        return rows
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=int(concurrency)) as executor:
+        for request_rows in executor.map(score_one, requests_payload):
+            rows.extend(request_rows)
     return rows
 
 
@@ -372,6 +437,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-samples", type=int)
     parser.add_argument("--max-response-positions-per-sample", type=int)
     parser.add_argument("--skip-naive", action="store_true")
+    parser.add_argument("--use-session", action="store_true")
+    parser.add_argument("--reuse-base-from-candidates", action="store_true")
+    parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--atol", type=float, default=1e-3)
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args()
@@ -379,6 +447,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--benchmark-summary and --benchmark-values are required in benchmark mode")
     if args.topm <= 0:
         parser.error("--topm must be positive")
+    if args.concurrency <= 0:
+        parser.error("--concurrency must be positive")
     return args
 
 
@@ -395,14 +465,13 @@ def main() -> None:
     else:
         dump = torch.load(args.rollout_dump, map_location="cpu", weights_only=False)
         samples = list(dump["samples"])
-        grouped_requests = build_full_sequence_topm_requests(
+    grouped_requests = build_full_sequence_topm_requests(
             samples,
             topm=args.topm,
             max_samples=args.max_samples,
             max_response_positions_per_sample=args.max_response_positions_per_sample,
         )
     naive_requests = build_naive_score_requests(grouped_requests)
-    base_requests = build_base_score_requests(grouped_requests)
     workload_summary = summarize_request_workload(
         grouped_requests,
         mode=args.mode,
@@ -410,13 +479,20 @@ def main() -> None:
         max_samples=args.max_samples,
         max_response_positions_per_sample=args.max_response_positions_per_sample,
     )
+    http_session = requests.Session() if args.use_session else None
 
     if args.skip_naive:
         naive_rows = []
         naive_seconds = 0.0
     else:
         start = time.perf_counter()
-        naive_rows = score_requests(args.endpoint, naive_requests, timeout=args.timeout)
+        naive_rows = score_requests(
+            args.endpoint,
+            naive_requests,
+            timeout=args.timeout,
+            session=http_session,
+            concurrency=args.concurrency,
+        )
         naive_seconds = time.perf_counter() - start
 
     start = time.perf_counter()
@@ -425,16 +501,48 @@ def main() -> None:
         grouped_requests,
         timeout=args.timeout,
         flush_before_each=True,
+        session=http_session,
+        concurrency=1,
     )
     grouped_flush_seconds = time.perf_counter() - start
 
     flush_score_cache(args.endpoint, timeout=args.timeout)
     start = time.perf_counter()
-    grouped_cache_rows = score_requests(args.endpoint, grouped_requests, timeout=args.timeout)
+    grouped_cache_rows = score_requests(
+        args.endpoint,
+        grouped_requests,
+        timeout=args.timeout,
+        session=http_session,
+        concurrency=args.concurrency,
+    )
     grouped_cache_seconds = time.perf_counter() - start
 
+    if args.reuse_base_from_candidates:
+        reused_base_rows, base_requests, base_reuse_summary = build_base_rows_with_candidate_reuse(
+            samples,
+            grouped_cache_rows,
+            grouped_requests,
+        )
+    else:
+        reused_base_rows = []
+        base_requests = build_base_score_requests(grouped_requests)
+        base_reuse_summary = {
+            "base_reuse_hits": 0,
+            "base_reuse_misses": len(base_requests),
+            "base_reuse_hit_rate": 0.0 if base_requests else None,
+        }
     start = time.perf_counter()
-    base_rows = score_requests(args.endpoint, base_requests, timeout=args.timeout)
+    scored_base_rows = score_requests(
+        args.endpoint,
+        base_requests,
+        timeout=args.timeout,
+        session=http_session,
+        concurrency=args.concurrency,
+    )
+    base_rows = sorted(
+        reused_base_rows + scored_base_rows,
+        key=lambda row: (int(row["sample_index"]), int(row["response_index"])),
+    )
     base_seconds = time.perf_counter() - start
 
     baseline2_rows = []
@@ -444,7 +552,13 @@ def main() -> None:
         baseline2_requests = build_sampled_sequence_terminal_requests(samples, max_samples=args.max_samples)
         flush_score_cache(args.endpoint, timeout=args.timeout)
         start = time.perf_counter()
-        baseline2_rows = score_requests(args.endpoint, baseline2_requests, timeout=args.timeout)
+        baseline2_rows = score_requests(
+            args.endpoint,
+            baseline2_requests,
+            timeout=args.timeout,
+            session=http_session,
+            concurrency=args.concurrency,
+        )
         baseline2_seconds = time.perf_counter() - start
 
     if args.skip_naive:
@@ -499,11 +613,16 @@ def main() -> None:
         "grouped_flush_num_requests": len(grouped_requests),
         "grouped_cache_num_requests": len(grouped_requests),
         "base_num_requests": len(base_requests),
+        "base_total_positions": len(grouped_requests),
         "naive_seconds": naive_seconds,
         "grouped_flush_seconds": grouped_flush_seconds,
         "grouped_cache_seconds": grouped_cache_seconds,
         "base_seconds": base_seconds,
+        "reuse_base_from_candidates": bool(args.reuse_base_from_candidates),
+        **base_reuse_summary,
         "skip_naive": bool(args.skip_naive),
+        "use_session": bool(args.use_session),
+        "concurrency": int(args.concurrency),
         "full_naive_seconds": None if args.skip_naive else naive_seconds + base_seconds,
         "full_grouped_cache_seconds": grouped_cache_seconds + base_seconds,
         "full_speedup": (

@@ -240,6 +240,8 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
      - Add an optional bounded-concurrency client mode only after the session mode passes exact parity. Start with deterministic-preserving conservative settings: concurrency `1,2,4`, same ordered request list, and no cache flush during grouped-cache timing.
      - Gate: if concurrency changes any candidate/RB value, disable that concurrency for zero-error mode. If it preserves exactness, record wall time and pick the fastest exact concurrency.
 
+     Implementation/result 2026-06-15: added `--use-session` and `--concurrency` to `examples/critic/rb_sglang_cache_baseline.py`. `requests.Session` alone preserved zero error but did not materially improve the 128-position smoke (`full_grouped_cache_seconds=9.0592` vs `9.0785` without session), so TCP/session setup is not the main bottleneck. Bounded client concurrency preserved zero error and improved scheduler batching: on 256 positions / 1280 candidates / top5 with base reuse, `concurrency=4` gave `full_grouped_cache_seconds=11.8581`, `concurrency=8` gave `4.0163`, and `concurrency=16` gave `4.0020`. On 1024 positions / 5120 candidates / top5 with base reuse, `concurrency=16` gave `grouped_cache_seconds=31.7960`, `base_seconds=0.0352`, `full_grouped_cache_seconds=31.8312`, `cache_candidate_compare max_abs_error=0.0`, and `cache_rb_compare max_abs_error=0.0`. Interpretation: concurrency is necessary to keep SGLang's scheduler from seeing one tiny position request at a time, but GPU utilization remains limited because the workload is still one `/v1/score` request per response position.
+
   5. **Top-m amortization ceiling.**
      - Required production shape is `topm=5`. Optional sensitivity runs may compare `topm=1`, `topm=5`, and `topm=10` on the same full-sequence sample set using the rollout's stored top-10.
      - Report candidate throughput (`candidates/sec`), request count, and full-RB speedup. The request-reduction upper bound should scale roughly with `m`, but SGLang item-batch compute may become the bottleneck.
@@ -250,6 +252,8 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
      - Keep the current separate base request as fallback for all misses; never approximate missing base values.
      - Report base reuse hit rate, saved base requests, full-RB timing, and exact RB parity. This step targets the current `base_seconds=1.1143` tail, so expected absolute gain is bounded but useful for large position counts.
 
+     Implementation/result 2026-06-15: added `--reuse-base-from-candidates`. On full-sequence top5 smoke with one sample and 1024 response positions, base reuse found `1023/1024` exact hits (`base_reuse_hit_rate=0.9990`) by reusing the previous position's scored sampled-token candidate as `V(s_t)`. Base requests dropped from `1024` to `1`; `base_seconds` dropped from `38.2795` to `0.0339`; `full_grouped_cache_seconds` dropped from `94.4860` to `56.7350` at concurrency 1. Zero-error gate remained true: candidate and RB `max_abs_error=0.0`.
+
   7. **Server capacity sweep under deterministic exactness.**
      - Sweep only deterministic-safe serving parameters: `--max-running-requests`, `--mem-fraction-static`, and client chunk size. Keep `--enable-deterministic-inference` fixed.
      - For each configuration, run the fastest exact client/order/topm settings from steps 1-5 and record max_total_num_tokens, OOM/hang status, candidate/RB parity, candidate-only speedup, cache-only speedup, and full-RB speedup.
@@ -259,6 +263,8 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
      - Write a compact table in this plan with the best exact configuration from each step: descriptor count, topm, requests, candidate seconds, base seconds, full seconds, speedups, and parity fields.
      - Declare the current zero-error acceleration ceiling as the fastest configuration with `candidate max_abs_error=0.0` and `RB max_abs_error=0.0`.
      - Do not change live training, weight sync, or advantage injection in this phase.
+
+     Interim ceiling/status 2026-06-15: fastest exact smoke so far is full-sequence top5, one sample, first 1024 positions, deterministic SGLang, `--skip-naive --use-session --reuse-base-from-candidates --concurrency 16`: `num_positions=1024`, `num_candidates=5120`, `grouped_cache_seconds=31.7960`, `base_seconds=0.0352`, `full_grouped_cache_seconds=31.8312`, `cache_candidate_compare max_abs_error=0.0`, `cache_rb_compare max_abs_error=0.0`. This is a large improvement over the no-reuse/no-concurrency full grouped-cache+base smoke (`94.4860s`), but GPU utilization is still low because `/v1/score` only supports one query with multiple items, so full-sequence top5 still requires one HTTP/scoring request per response position. Next required acceleration step is not more HTTP tuning; it is a bulk scorer path that submits many `(prefix_t, top5)` positions to the engine/tokenizer manager in larger batches while preserving deterministic exactness.
 
 - [ ] **B' Optional Live Extension: add only after offline parity and batching pass.**
   - Add critic-to-scorer weight synchronization.
