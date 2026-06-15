@@ -25,6 +25,7 @@ from examples.critic.k_variance_probe import (
 from slime.backends.megatron_utils.rb_candidate_scoring import (
     build_candidate_descriptors,
     rollout_batch_to_samples,
+    summarize_std_guard,
     summarize_value_errors,
 )
 from slime.ray.placement_group import _create_placement_group, allocate_train_group
@@ -130,6 +131,16 @@ def _optimized_values_by_key(worker_outputs):
     return values, rank_summaries
 
 
+def _candidate_groups_by_position(keys, values_by_key):
+    grouped = {}
+    for sample_index, response_index, candidate_index in keys:
+        grouped.setdefault((sample_index, response_index), []).append((candidate_index, values_by_key[(sample_index, response_index, candidate_index)]))
+    return [
+        [value for _, value in sorted(candidate_values)]
+        for _, candidate_values in sorted(grouped.items())
+    ]
+
+
 def run_benchmark(args):
     output_dir = Path(args.benchmark_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -199,6 +210,8 @@ def run_benchmark(args):
     keys = sorted(oracle_by_key)
     oracle_values = [oracle_by_key[key] for key in keys]
     optimized_values = [optimized_by_key[key] for key in keys]
+    oracle_groups = _candidate_groups_by_position(keys, oracle_by_key)
+    optimized_groups = _candidate_groups_by_position(keys, optimized_by_key)
     descriptor_by_key = {
         (descriptor.sample_index, descriptor.response_index, descriptor.candidate_index): descriptor
         for descriptor in descriptors
@@ -224,8 +237,10 @@ def run_benchmark(args):
                 + "\n"
             )
     error_summary = summarize_value_errors(oracle_values, optimized_values, atol=args.benchmark_atol)
+    std_guard_summary = summarize_std_guard(oracle_groups, optimized_groups)
     result = {
         **error_summary,
+        **std_guard_summary,
         "backend": args.benchmark_backend,
         "rollout_dump": args.benchmark_rollout_dump,
         "selected_groups": selected_groups,

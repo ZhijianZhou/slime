@@ -675,6 +675,8 @@ Result 2026-06-13: **FAIL, not committed as a passing optimized scorer.** Three 
 
 The residual is stable and no longer looks like off-by-one or key alignment: `alignment_max_abs_error=0.0`, and the mismatch appears on both sampled and non-sampled candidates. Current blocker: arbitrary-mask/non-packed tree-mask path still differs numerically from the packed causal probe oracle above the required `4e-3` gate. Do not proceed to full benchmark or training integration until this is resolved or the tolerance/backend decision is changed.
 
+Update 2026-06-15: Re-checked the persisted summary files instead of re-running the GPU job. The best tree-mask evidence is still `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/tree_mask_truncated_smoke/rb_scoring_benchmark_summary.json`: `num_candidates=16`, `oracle_seconds=2.2565`, `optimized_seconds=1.0476`, `speedup=2.1540`, `max_abs_error=0.015625`, `p99_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`, `alignment_max_abs_error=0.0`. The tree-mask todo remains failed, not complete.
+
 - [x] **Step 6: Commit**
 
 Run:
@@ -923,6 +925,8 @@ speedup is reported
 
 Status 2026-06-13: Not run. The small benchmark has not passed the oracle gate, so scaling to the full benchmark would only spend more GPU time confirming the same blocker.
 
+Update 2026-06-15: Still not run for `tree_mask`. Before launching any new GPU job, the container process check showed only historical `<defunct>` Ray/SGLang processes, but the benchmark wrapper intentionally runs `pkill ray/sglang/python`; because the small tree-mask gate is already a deterministic FAIL, no full tree-mask job was started. The largest passing persisted run is the `causal_probe` fallback at `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_probe_128_smoke/rb_scoring_benchmark_summary.json`: `num_candidates=128`, `oracle_seconds=4.3912`, `optimized_seconds=4.2275`, `speedup=1.0387`, `max_abs_error=0.0001221`, `p99_abs_error=0.0`, `mean_abs_error=9.5367e-07`, `passes_bf16_gate=true`, `alignment_max_abs_error=0.0`. This is a correctness fallback, not the required full-token/tree-mask speedup.
+
 - [x] **Step 5: Update report**
 
 Append to `examples/critic/rb_candidate_scoring_report.md`:
@@ -946,6 +950,8 @@ Append to `examples/critic/rb_candidate_scoring_report.md`:
 
 Result 2026-06-13: Updated this plan with the benchmark evidence and blocker. The standalone route report still records `PATH_A_TREE_MASK`; final PASS report is intentionally not written because the backend has not passed the numerical gate.
 
+Update 2026-06-15: Added explicit `std_k` guard reporting to the benchmark summary via `summarize_std_guard(...)`. New unit coverage first failed with `ImportError: cannot import name 'summarize_std_guard'`, then passed after adding the helper. Full regression now reports `19 passed, 25 warnings in 13.74s`; py_compile for `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, `slime/backends/megatron_utils/actor.py`, and `slime/ray/actor_group.py` exited 0.
+
 - [x] **Step 6: Commit**
 
 Run:
@@ -961,14 +967,22 @@ Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring be
 
 ## Verification Checklist
 
-- [ ] `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` passes.
-- [ ] `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py` passes.
-- [ ] Optimized backend reports `max_abs_error <= 4e-3` against the probe oracle, or is left disabled.
-- [ ] `std_k` guard passes for candidate groups where the oracle has nonzero spread.
-- [ ] Benchmark reports `oracle_seconds`, `optimized_seconds`, and `speedup`.
-- [ ] No long training run is started.
-- [ ] No actor/policy update path is modified.
-- [ ] No production checkpoint is modified or deleted.
+- [x] `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` passes.
+  - Result 2026-06-15: Docker command passed: `18 passed, 25 warnings in 12.99s`.
+- [x] `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py` passes.
+  - Result 2026-06-15: Host command also included `slime/backends/megatron_utils/actor.py` and `slime/ray/actor_group.py`; it exited 0.
+- [x] Optimized backend reports `max_abs_error <= 4e-3` against the probe oracle, or is left disabled.
+  - Result 2026-06-15: `causal_probe` fallback passes (`max_abs_error=0.0001221` on 128 candidates). `tree_mask` is left disabled as a correctness failure (`max_abs_error=0.015625` on the best persisted smoke).
+- [x] `std_k` guard passes for candidate groups where the oracle has nonzero spread.
+  - Result 2026-06-15: Added `summarize_std_guard(...)` to future benchmark summaries and recomputed the guard from existing `rb_scoring_benchmark_values.jsonl` files without using GPU. `tree_mask_truncated_smoke`: `std_guard_passed=true`, `std_guard_groups=8`, `oracle_nonzero_std_groups=8`, `optimized_zero_std_groups=0`, `max_oracle_std=0.1325073`, `max_optimized_std=0.1337891`. `causal_probe_128_smoke`: `std_guard_passed=true`, `std_guard_groups=32`, `oracle_nonzero_std_groups=32`, `optimized_zero_std_groups=0`, `max_oracle_std=0.3288508`, `max_optimized_std=0.3288508`.
+- [x] Benchmark reports `oracle_seconds`, `optimized_seconds`, and `speedup`.
+  - Result 2026-06-15: Persisted summaries report these fields for both failing `tree_mask` and passing `causal_probe` runs.
+- [x] No long training run is started.
+  - Result 2026-06-15: Only unit tests, py_compile, process inspection, and persisted benchmark-summary inspection were run in this continuation.
+- [x] No actor/policy update path is modified.
+  - Result 2026-06-15: The only actor-group code in scope is diagnostic value probing (`get_train_parallel_config`, `async_probe_values`, `async_optimized_probe_values`). No train/update path was changed in this continuation.
+- [x] No production checkpoint is modified or deleted.
+  - Result 2026-06-15: Checkpoints were read only; no checkpoint write/delete command was run.
 
 ## Final Deliverables
 

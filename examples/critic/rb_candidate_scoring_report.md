@@ -17,6 +17,7 @@
 - Diagnostics isolated the mismatch to arbitrary attention masks. `arbitrary_probe` uses exact `[prefix,k,next]` token shape but arbitrary mask and still fails with `max_abs_error=0.015625`; `causal_probe` uses the same token shape with normal causal forward and passes.
 - `causal_probe` 16-candidate smoke: `speedup=3.39x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
 - `causal_probe` 128-candidate smoke: `speedup=1.04x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
+- `std_k` guard is now emitted by the benchmark summary. Recomputed from existing JSONL outputs: `tree_mask_truncated_smoke` has `std_guard_passed=true` over 8 nonzero-spread groups; `causal_probe_128_smoke` has `std_guard_passed=true` over 32 nonzero-spread groups.
 - Verdict: `causal_probe` is a correct fallback backend; tree-mask remains disabled until arbitrary-mask forward matches the probe oracle within `4e-3`.
 
 ## Commit

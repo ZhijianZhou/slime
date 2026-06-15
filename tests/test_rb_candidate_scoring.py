@@ -9,6 +9,7 @@ from slime.backends.megatron_utils.rb_candidate_scoring import (
     rollout_batch_to_samples,
     select_entropy_positions,
     score_candidates_with_tree_mask,
+    summarize_std_guard,
     summarize_value_errors,
 )
 from examples.critic.k_variance_probe import build_probe_candidate_tokens
@@ -81,6 +82,18 @@ def test_summarize_value_errors_reports_max_mean_and_p99():
     assert round(summary["mean_abs_error"], 6) == 0.0025
     assert summary["num_values"] == 4
     assert summary["passes_bf16_gate"] is True
+
+
+def test_summarize_std_guard_fails_when_optimized_collapses_nonzero_oracle_spread():
+    summary = summarize_std_guard(
+        oracle_groups=[[1.0, 1.2, 1.4], [3.0, 3.0]],
+        optimized_groups=[[2.0, 2.0, 2.0], [4.0, 4.0]],
+    )
+
+    assert summary["std_guard_passed"] is False
+    assert summary["oracle_nonzero_std_groups"] == 1
+    assert summary["optimized_zero_std_groups"] == 1
+    assert summary["max_oracle_std"] > 0.0
 
 
 def test_build_tree_mask_inputs_appends_candidates_with_prefix_self_mask():

@@ -140,6 +140,36 @@ def summarize_value_errors(
     }
 
 
+def _population_std(values: Sequence[float]) -> float:
+    if len(values) == 0:
+        return 0.0
+    mean = sum(float(value) for value in values) / len(values)
+    variance = sum((float(value) - mean) ** 2 for value in values) / len(values)
+    return math.sqrt(variance)
+
+
+def summarize_std_guard(
+    oracle_groups: Sequence[Sequence[float]],
+    optimized_groups: Sequence[Sequence[float]],
+    zero_atol: float = 1e-12,
+) -> dict[str, float | int | bool]:
+    if len(oracle_groups) != len(optimized_groups):
+        raise ValueError(f"group count mismatch: oracle={len(oracle_groups)} optimized={len(optimized_groups)}")
+
+    oracle_stds = [_population_std(group) for group in oracle_groups]
+    optimized_stds = [_population_std(group) for group in optimized_groups]
+    oracle_nonzero_indices = [index for index, std in enumerate(oracle_stds) if std > zero_atol]
+    optimized_zero_count = sum(1 for index in oracle_nonzero_indices if optimized_stds[index] <= zero_atol)
+    return {
+        "std_guard_passed": optimized_zero_count == 0,
+        "std_guard_groups": len(oracle_groups),
+        "oracle_nonzero_std_groups": len(oracle_nonzero_indices),
+        "optimized_zero_std_groups": optimized_zero_count,
+        "max_oracle_std": max(oracle_stds, default=0.0),
+        "max_optimized_std": max(optimized_stds, default=0.0),
+    }
+
+
 def _sample_prompt_length(sample: dict) -> int:
     response_length = int(sample["response_length"])
     return int(sample.get("prompt_length", len(sample["tokens"]) - response_length))
