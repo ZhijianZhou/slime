@@ -7,6 +7,7 @@ from .mimo import convert_mimo_to_hf
 from .minimax_m2 import convert_minimax_m2_to_hf
 from .processors import quantize_params, remove_padding
 from .qwen2 import convert_qwen2_to_hf
+from .qwen3_critic_scorer import convert_qwen3_critic_scorer_to_hf
 from .qwen3_5 import convert_qwen3_5_to_hf
 from .qwen3_next import convert_qwen3_next_to_hf
 from .qwen3_vl import convert_qwen3vl_to_hf
@@ -45,6 +46,8 @@ def _convert_to_hf_core(args, model_name, name, param):
         converted_named_tensors = convert_glm4_to_hf(args, name, param)
     elif "gpt_oss" in model_name or "gpt-oss" in model_name or "gptoss" in model_name:
         converted_named_tensors = convert_gpt_oss_to_hf(args, name, param)
+    elif "qwen3_critic_scorer" in model_name or "qwen3criticscorer" in model_name:
+        converted_named_tensors = convert_qwen3_critic_scorer_to_hf(args, name, param)
     elif "qwen3moe" in model_name:
         converted_named_tensors = convert_qwen3moe_to_hf(args, name, param)
     elif "qwen3next" in model_name:

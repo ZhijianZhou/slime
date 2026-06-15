@@ -175,6 +175,25 @@ def copy_assets(origin_hf_dir, output_dir):
         shutil.copy(src, dst)
 
 
+def patch_config_for_model_name(output_dir, model_name):
+    normalized_model_name = (model_name or "").replace("-", "_").lower()
+    if normalized_model_name not in {"qwen3_critic_scorer", "qwen3criticscorer"}:
+        return
+
+    config_path = os.path.join(output_dir, "config.json")
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = json.load(f)
+
+    config["architectures"] = ["Qwen3ForSequenceClassification"]
+    config["num_labels"] = 1
+    config["id2label"] = {"0": "VALUE"}
+    config["label2id"] = {"VALUE": 0}
+
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-name", type=str, default=None)
@@ -242,3 +261,4 @@ if __name__ == "__main__":
 
     if args.origin_hf_dir:
         copy_assets(args.origin_hf_dir, args.output_dir)
+        patch_config_for_model_name(args.output_dir, args.model_name)
