@@ -4,6 +4,8 @@ import pytest
 
 from examples.critic.rb_sglang_cache_baseline import (
     build_base_score_requests,
+    build_block_suffix_requests,
+    build_bulk_full_prompt_requests,
     build_full_sequence_topm_requests,
     build_naive_score_requests,
     build_sampled_sequence_terminal_requests,
@@ -13,6 +15,7 @@ from examples.critic.rb_sglang_cache_baseline import (
     compare_scored_rows,
     compute_rb_values,
     score_requests,
+    split_requests_by_endpoint,
 )
 
 
@@ -161,6 +164,103 @@ def test_build_full_sequence_topm_requests_uses_every_response_position_top5():
         "candidate_token_id": 205,
         "oracle_value": 0.0,
     }
+
+
+def test_build_bulk_full_prompt_requests_flattens_prefix_candidate_items():
+    grouped_requests = [
+        {
+            "key": (0, 0),
+            "query": [10, 11],
+            "items": [[101], [102]],
+            "records": [
+                {"sample_index": 0, "response_index": 0, "candidate_index": 0, "candidate_token_id": 101},
+                {"sample_index": 0, "response_index": 0, "candidate_index": 1, "candidate_token_id": 102},
+            ],
+        },
+        {
+            "key": (0, 1),
+            "query": [10, 11, 20],
+            "items": [[201]],
+            "records": [
+                {"sample_index": 0, "response_index": 1, "candidate_index": 0, "candidate_token_id": 201},
+            ],
+        },
+    ]
+
+    bulk = build_bulk_full_prompt_requests(grouped_requests, max_items_per_request=2)
+
+    assert bulk == [
+        {
+            "key": ("bulk", 0),
+            "query": [],
+            "items": [[10, 11, 101], [10, 11, 102]],
+            "records": grouped_requests[0]["records"],
+        },
+        {
+            "key": ("bulk", 1),
+            "query": [],
+            "items": [[10, 11, 20, 201]],
+            "records": grouped_requests[1]["records"],
+        },
+    ]
+
+
+def test_build_block_suffix_requests_preserves_sample_prefix_and_batches_positions():
+    grouped_requests = [
+        {
+            "key": (0, 0),
+            "query": [10, 11],
+            "items": [[101], [102]],
+            "records": [
+                {"sample_index": 0, "response_index": 0, "candidate_index": 0, "candidate_token_id": 101},
+                {"sample_index": 0, "response_index": 0, "candidate_index": 1, "candidate_token_id": 102},
+            ],
+        },
+        {
+            "key": (0, 1),
+            "query": [10, 11, 20],
+            "items": [[201]],
+            "records": [
+                {"sample_index": 0, "response_index": 1, "candidate_index": 0, "candidate_token_id": 201},
+            ],
+        },
+        {
+            "key": (1, 0),
+            "query": [30, 31],
+            "items": [[301]],
+            "records": [
+                {"sample_index": 1, "response_index": 0, "candidate_index": 0, "candidate_token_id": 301},
+            ],
+        },
+    ]
+
+    block_requests = build_block_suffix_requests(grouped_requests, block_size=2)
+
+    assert block_requests == [
+        {
+            "key": ("block", 0, 0),
+            "query": [10, 11],
+            "items": [[101], [102], [20, 201]],
+            "records": grouped_requests[0]["records"] + grouped_requests[1]["records"],
+        },
+        {
+            "key": ("block", 1, 0),
+            "query": [30, 31],
+            "items": [[301]],
+            "records": grouped_requests[2]["records"],
+        },
+    ]
+
+
+def test_split_requests_by_endpoint_round_robins_requests():
+    requests_payload = [{"key": index} for index in range(5)]
+
+    partitions = split_requests_by_endpoint(requests_payload, ["http://a", "http://b"])
+
+    assert partitions == [
+        ("http://a", [{"key": 0}, {"key": 2}, {"key": 4}]),
+        ("http://b", [{"key": 1}, {"key": 3}]),
+    ]
 
 
 def test_summarize_request_workload_labels_full_sequence_smoke_limits():

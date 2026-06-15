@@ -38,6 +38,87 @@ def build_naive_score_requests(grouped_requests: list[dict[str, Any]]) -> list[d
     return requests_payload
 
 
+def build_bulk_full_prompt_requests(
+    grouped_requests: list[dict[str, Any]],
+    *,
+    max_items_per_request: int,
+) -> list[dict[str, Any]]:
+    if max_items_per_request <= 0:
+        raise ValueError("max_items_per_request must be positive")
+
+    requests_payload = []
+    current_items: list[list[int]] = []
+    current_records: list[dict[str, Any]] = []
+
+    def flush_current() -> None:
+        if not current_items:
+            return
+        requests_payload.append(
+            {
+                "key": ("bulk", len(requests_payload)),
+                "query": [],
+                "items": current_items.copy(),
+                "records": current_records.copy(),
+            }
+        )
+        current_items.clear()
+        current_records.clear()
+
+    for request in grouped_requests:
+        prefix = [int(token) for token in request["query"]]
+        for item, record in zip(request["items"], request["records"], strict=True):
+            current_items.append(prefix + [int(token) for token in item])
+            current_records.append(record)
+            if len(current_items) >= max_items_per_request:
+                flush_current()
+    flush_current()
+    return requests_payload
+
+
+def build_block_suffix_requests(
+    grouped_requests: list[dict[str, Any]],
+    *,
+    block_size: int,
+) -> list[dict[str, Any]]:
+    if block_size <= 0:
+        raise ValueError("block_size must be positive")
+
+    requests_payload = []
+    requests_by_sample: dict[int, list[dict[str, Any]]] = {}
+    for request in grouped_requests:
+        sample_index = int(request["key"][0])
+        requests_by_sample.setdefault(sample_index, []).append(request)
+
+    for sample_index in sorted(requests_by_sample):
+        sample_requests = sorted(requests_by_sample[sample_index], key=lambda request: int(request["key"][1]))
+        for block_start in range(0, len(sample_requests), block_size):
+            block = sample_requests[block_start : block_start + block_size]
+            block_query = [int(token) for token in block[0]["query"]]
+            block_response_index = int(block[0]["key"][1])
+            items = []
+            records = []
+            for request in block:
+                prefix = [int(token) for token in request["query"]]
+                if prefix[: len(block_query)] != block_query:
+                    raise ValueError(
+                        f"request {request['key']} does not share block prefix "
+                        f"{(sample_index, block_response_index)}"
+                    )
+                suffix = prefix[len(block_query) :]
+                for item, record in zip(request["items"], request["records"], strict=True):
+                    items.append(suffix + [int(token) for token in item])
+                    records.append(record)
+            requests_payload.append(
+                {
+                    "key": ("block", sample_index, block_response_index),
+                    "query": block_query,
+                    "items": items,
+                    "records": records,
+                }
+            )
+    return requests_payload
+
+
 def build_base_score_requests(grouped_requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     requests_payload = []
     for request in grouped_requests:
@@ -220,6 +301,18 @@ def flush_score_cache(endpoint: str, *, timeout: float) -> None:
     response.raise_for_status()
 
 
+def split_requests_by_endpoint(
+    requests_payload: list[dict[str, Any]],
+    endpoints: list[str],
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    if not endpoints:
+        raise ValueError("at least one endpoint is required")
+    partitions = [(endpoint, []) for endpoint in endpoints]
+    for index, request_payload in enumerate(requests_payload):
+        partitions[index % len(partitions)][1].append(request_payload)
+    return partitions
+
+
 def score_requests(
     endpoint: str,
     requests_payload: list[dict[str, Any]],
@@ -257,6 +350,36 @@ def score_requests(
     with ThreadPoolExecutor(max_workers=int(concurrency)) as executor:
         for request_rows in executor.map(score_one, requests_payload):
             rows.extend(request_rows)
+    return rows
+
+
+def score_requests_across_endpoints(
+    endpoints: list[str],
+    requests_payload: list[dict[str, Any]],
+    *,
+    timeout: float,
+    use_session: bool,
+    concurrency: int,
+) -> list[dict[str, Any]]:
+    partitions = split_requests_by_endpoint(requests_payload, endpoints)
+
+    def score_partition(partition: tuple[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        endpoint, partition_requests = partition
+        if not partition_requests:
+            return []
+        session = requests.Session() if use_session else None
+        return score_requests(
+            endpoint,
+            partition_requests,
+            timeout=timeout,
+            session=session,
+            concurrency=concurrency,
+        )
+
+    rows = []
+    with ThreadPoolExecutor(max_workers=len(partitions)) as executor:
+        for partition_rows in executor.map(score_partition, partitions):
+            rows.extend(partition_rows)
     return rows
 
 
@@ -428,6 +551,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare naive and grouped SGLang RB candidate scoring.")
     parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--optimized-endpoints")
     parser.add_argument("--rollout-dump", required=True)
     parser.add_argument("--benchmark-summary")
     parser.add_argument("--benchmark-values")
@@ -439,6 +563,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-naive", action="store_true")
     parser.add_argument("--use-session", action="store_true")
     parser.add_argument("--reuse-base-from-candidates", action="store_true")
+    parser.add_argument("--bulk-full-prompts", action="store_true")
+    parser.add_argument("--bulk-max-items-per-request", type=int, default=64)
+    parser.add_argument("--block-suffix-prompts", action="store_true")
+    parser.add_argument("--block-size", type=int, default=64)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--atol", type=float, default=1e-3)
     parser.add_argument("--timeout", type=float, default=300.0)
@@ -449,6 +577,12 @@ def parse_args() -> argparse.Namespace:
         parser.error("--topm must be positive")
     if args.concurrency <= 0:
         parser.error("--concurrency must be positive")
+    if args.bulk_max_items_per_request <= 0:
+        parser.error("--bulk-max-items-per-request must be positive")
+    if args.block_size <= 0:
+        parser.error("--block-size must be positive")
+    if args.bulk_full_prompts and args.block_suffix_prompts:
+        parser.error("--bulk-full-prompts and --block-suffix-prompts are mutually exclusive")
     return args
 
 
@@ -479,6 +613,23 @@ def main() -> None:
         max_samples=args.max_samples,
         max_response_positions_per_sample=args.max_response_positions_per_sample,
     )
+    if args.bulk_full_prompts:
+        optimized_requests = build_bulk_full_prompt_requests(
+            grouped_requests,
+            max_items_per_request=args.bulk_max_items_per_request,
+        )
+    elif args.block_suffix_prompts:
+        optimized_requests = build_block_suffix_requests(
+            grouped_requests,
+            block_size=args.block_size,
+        )
+    else:
+        optimized_requests = grouped_requests
+    optimized_endpoints = (
+        [endpoint.strip() for endpoint in args.optimized_endpoints.split(",") if endpoint.strip()]
+        if args.optimized_endpoints
+        else [args.endpoint]
+    )
     http_session = requests.Session() if args.use_session else None
 
     if args.skip_naive:
@@ -506,15 +657,25 @@ def main() -> None:
     )
     grouped_flush_seconds = time.perf_counter() - start
 
-    flush_score_cache(args.endpoint, timeout=args.timeout)
+    for endpoint in optimized_endpoints:
+        flush_score_cache(endpoint, timeout=args.timeout)
     start = time.perf_counter()
-    grouped_cache_rows = score_requests(
-        args.endpoint,
-        grouped_requests,
-        timeout=args.timeout,
-        session=http_session,
-        concurrency=args.concurrency,
-    )
+    if len(optimized_endpoints) == 1:
+        grouped_cache_rows = score_requests(
+            optimized_endpoints[0],
+            optimized_requests,
+            timeout=args.timeout,
+            session=http_session,
+            concurrency=args.concurrency,
+        )
+    else:
+        grouped_cache_rows = score_requests_across_endpoints(
+            optimized_endpoints,
+            optimized_requests,
+            timeout=args.timeout,
+            use_session=bool(args.use_session),
+            concurrency=args.concurrency,
+        )
     grouped_cache_seconds = time.perf_counter() - start
 
     if args.reuse_base_from_candidates:
@@ -603,6 +764,8 @@ def main() -> None:
 
     summary = {
         "endpoint": args.endpoint,
+        "optimized_endpoints": optimized_endpoints,
+        "optimized_endpoint_count": len(optimized_endpoints),
         "rollout_dump": args.rollout_dump,
         "benchmark_summary": args.benchmark_summary,
         "benchmark_values": args.benchmark_values,
@@ -611,7 +774,19 @@ def main() -> None:
         "num_positions": len(base_rows),
         "naive_num_requests": len(naive_requests),
         "grouped_flush_num_requests": len(grouped_requests),
-        "grouped_cache_num_requests": len(grouped_requests),
+        "grouped_cache_num_requests": len(optimized_requests),
+        "bulk_full_prompts": bool(args.bulk_full_prompts),
+        "bulk_max_items_per_request": int(args.bulk_max_items_per_request),
+        "bulk_num_requests": len(optimized_requests) if args.bulk_full_prompts else 0,
+        "bulk_num_items": sum(len(request["items"]) for request in optimized_requests)
+        if args.bulk_full_prompts
+        else 0,
+        "block_suffix_prompts": bool(args.block_suffix_prompts),
+        "block_size": int(args.block_size),
+        "block_num_requests": len(optimized_requests) if args.block_suffix_prompts else 0,
+        "block_num_items": sum(len(request["items"]) for request in optimized_requests)
+        if args.block_suffix_prompts
+        else 0,
         "base_num_requests": len(base_requests),
         "base_total_positions": len(grouped_requests),
         "naive_seconds": naive_seconds,
