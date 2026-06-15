@@ -52,6 +52,7 @@ def add_benchmark_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
             "causal_mask_probe",
             "causal_probe",
             "causal_temp_probe",
+            "causal_type_probe",
             "position_probe",
         ],
         default="tree_mask",
