@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Protocol, Sequence
 
@@ -38,6 +38,30 @@ class TreeMaskCandidateValueScorer(CandidateValueScorer):
 
     def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
         return score_candidates_with_tree_mask(self.model, rollout_data, descriptors, self.args)
+
+
+class TreeMaskNoEnvCandidateValueScorer(CandidateValueScorer):
+    name = "tree_mask_no_env"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_tree_mask_no_env(self.model, rollout_data, descriptors, self.args)
+
+
+class TreeMaskUnfusedCandidateValueScorer(CandidateValueScorer):
+    name = "tree_mask_unfused"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_tree_mask_unfused(self.model, rollout_data, descriptors, self.args)
 
 
 class ArbitraryProbeShapeCandidateValueScorer(CandidateValueScorer):
@@ -98,6 +122,18 @@ class CausalEnvProbeShapeCandidateValueScorer(CandidateValueScorer):
 
     def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
         return score_candidates_with_causal_env_probe_shape(self.model, rollout_data, descriptors, self.args)
+
+
+class CausalUnfusedProbeShapeCandidateValueScorer(CandidateValueScorer):
+    name = "causal_unfused_probe"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_causal_unfused_probe_shape(self.model, rollout_data, descriptors, self.args)
 
 
 class CausalMaskProbeShapeCandidateValueScorer(CandidateValueScorer):
@@ -488,13 +524,20 @@ def _position_ids_are_contiguous(position_ids: torch.Tensor) -> bool:
 
 
 @contextmanager
-def _temporary_te_attention_env():
+def _temporary_te_attention_env(fused="1", unfused="1"):
     changed_env = {
         name: os.environ.get(name)
         for name in ["NVTE_FUSED_ATTN", "NVTE_UNFUSED_ATTN"]
     }
-    os.environ["NVTE_FUSED_ATTN"] = "1"
-    os.environ["NVTE_UNFUSED_ATTN"] = "1"
+    new_values = {
+        "NVTE_FUSED_ATTN": fused,
+        "NVTE_UNFUSED_ATTN": unfused,
+    }
+    for name, value in new_values.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
     try:
         yield
     finally:
@@ -506,7 +549,7 @@ def _temporary_te_attention_env():
 
 
 @contextmanager
-def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1)):
+def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1), te_env_mode="both"):
     changed_modules = []
     changed_window_sizes = []
     modules = getattr(model, "modules", None)
@@ -521,8 +564,16 @@ def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1)):
         if hasattr(module, "window_size"):
             changed_window_sizes.append((module, module.window_size))
             module.window_size = window_size
+    if te_env_mode == "both":
+        env_context = _temporary_te_attention_env()
+    elif te_env_mode == "unfused":
+        env_context = _temporary_te_attention_env(fused=None, unfused="1")
+    elif te_env_mode is None:
+        env_context = nullcontext()
+    else:
+        raise ValueError(f"unknown TE attention env mode: {te_env_mode}")
     try:
-        with _temporary_te_attention_env():
+        with env_context:
             yield
     finally:
         for module, old_attn_mask_type in changed_modules:
@@ -539,7 +590,7 @@ def _read_position_loss_mask(tokens: torch.Tensor, read_indices: Sequence[int]) 
     return loss_mask
 
 
-def critic_forward_values(model, packed_tokens, position_ids, attention_mask, args, loss_mask=None):
+def critic_forward_values(model, packed_tokens, position_ids, attention_mask, args, loss_mask=None, te_env_mode="both"):
     from megatron.core.transformer.enums import AttnMaskType
 
     model_chunk = _first_model_chunk(model)
@@ -551,7 +602,7 @@ def critic_forward_values(model, packed_tokens, position_ids, attention_mask, ar
         loss_mask = torch.ones_like(tokens)
     loss_mask = loss_mask.to(device)
 
-    with torch.no_grad(), _temporary_attention_mask_type(model_chunk, AttnMaskType.arbitrary):
+    with torch.no_grad(), _temporary_attention_mask_type(model_chunk, AttnMaskType.arbitrary, te_env_mode=te_env_mode):
         gpt_model = _unwrap_gpt_model(model_chunk)
         output = (
             _critic_forward_values_with_logical_rope(gpt_model, tokens, position_ids, attention_mask, loss_mask)
@@ -669,6 +720,29 @@ def critic_forward_values_causal_env(model, packed_tokens, args, loss_mask=None)
     return output.squeeze(-1).reshape(-1)
 
 
+def critic_forward_values_causal_unfused(model, packed_tokens, args, loss_mask=None):
+    model_chunk = _first_model_chunk(model)
+    device = _model_device(model_chunk)
+    tokens = packed_tokens.to(device)
+    if loss_mask is None:
+        loss_mask = torch.ones_like(tokens)
+    loss_mask = loss_mask.to(device)
+
+    with torch.no_grad(), _temporary_te_attention_env(fused=None, unfused="1"):
+        output = model_chunk(
+            input_ids=tokens,
+            position_ids=None,
+            attention_mask=None,
+            labels=None,
+            packed_seq_params=None,
+            loss_mask=loss_mask,
+        )
+
+    if isinstance(output, tuple):
+        output = output[0]
+    return output.squeeze(-1).reshape(-1)
+
+
 def critic_forward_values_position(model, packed_tokens, position_ids, args, loss_mask=None):
     model_chunk = _first_model_chunk(model)
     device = _model_device(model_chunk)
@@ -720,7 +794,14 @@ def critic_forward_values_causal_mask(model, packed_tokens, position_ids, attent
     return output.squeeze(-1).reshape(-1)
 
 
-def score_candidates_with_tree_mask(model, rollout_data, descriptors: Sequence[CandidateDescriptor], args) -> list[float]:
+def _score_candidates_with_tree_mask(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+    *,
+    te_env_mode: str | None,
+) -> list[float]:
     if not descriptors:
         return []
 
@@ -744,7 +825,15 @@ def score_candidates_with_tree_mask(model, rollout_data, descriptors: Sequence[C
             truncate_to_candidate_prefix=True,
         )
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
-        values = critic_forward_values(model, packed_tokens, position_ids, attention_mask, args, loss_mask=loss_mask)
+        values = critic_forward_values(
+            model,
+            packed_tokens,
+            position_ids,
+            attention_mask,
+            args,
+            loss_mask=loss_mask,
+            te_env_mode=te_env_mode,
+        )
         for descriptor_index, read_index in zip(original_indices, read_indices, strict=True):
             values_by_descriptor_index[descriptor_index] = float(values[read_index].detach().cpu())
 
@@ -752,6 +841,18 @@ def score_candidates_with_tree_mask(model, rollout_data, descriptors: Sequence[C
     if missing:
         raise RuntimeError(f"missing tree-mask values for descriptor indices {missing[:10]}")
     return [float(value) for value in values_by_descriptor_index]
+
+
+def score_candidates_with_tree_mask(model, rollout_data, descriptors: Sequence[CandidateDescriptor], args) -> list[float]:
+    return _score_candidates_with_tree_mask(model, rollout_data, descriptors, args, te_env_mode="both")
+
+
+def score_candidates_with_tree_mask_no_env(model, rollout_data, descriptors: Sequence[CandidateDescriptor], args) -> list[float]:
+    return _score_candidates_with_tree_mask(model, rollout_data, descriptors, args, te_env_mode=None)
+
+
+def score_candidates_with_tree_mask_unfused(model, rollout_data, descriptors: Sequence[CandidateDescriptor], args) -> list[float]:
+    return _score_candidates_with_tree_mask(model, rollout_data, descriptors, args, te_env_mode="unfused")
 
 
 def score_candidates_with_arbitrary_probe_shape(
@@ -877,6 +978,30 @@ def score_candidates_with_causal_env_probe_shape(
         )
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
         candidate_values = critic_forward_values_causal_env(model, packed_tokens, args, loss_mask=loss_mask)
+        values.append(float(candidate_values[read_indices[0]].detach().cpu()))
+    return values
+
+
+def score_candidates_with_causal_unfused_probe_shape(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+) -> list[float]:
+    if not descriptors:
+        return []
+
+    pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    values = []
+    for descriptor in descriptors:
+        local_descriptor = replace(descriptor, sample_index=0)
+        packed_tokens, _, _, read_indices = build_arbitrary_probe_shape_inputs(
+            [rollout_data[descriptor.sample_index]],
+            [local_descriptor],
+            pad_to_multiple=pad_to_multiple,
+        )
+        loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
+        candidate_values = critic_forward_values_causal_unfused(model, packed_tokens, args, loss_mask=loss_mask)
         values.append(float(candidate_values[read_indices[0]].detach().cpu()))
     return values
 

@@ -41,8 +41,11 @@ from .rb_candidate_scoring import (
     CausalProbeShapeCandidateValueScorer,
     CausalTempProbeShapeCandidateValueScorer,
     CausalTypeProbeShapeCandidateValueScorer,
+    CausalUnfusedProbeShapeCandidateValueScorer,
     PositionProbeShapeCandidateValueScorer,
     TreeMaskCandidateValueScorer,
+    TreeMaskNoEnvCandidateValueScorer,
+    TreeMaskUnfusedCandidateValueScorer,
     build_candidate_descriptors,
     rollout_batch_to_samples,
 )
@@ -571,6 +574,8 @@ class MegatronTrainRayActor(TrainRayActor):
                 scorer = ArbitraryProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_env_probe":
                 scorer = CausalEnvProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "causal_unfused_probe":
+                scorer = CausalUnfusedProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_mask_probe":
                 scorer = CausalMaskProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_probe":
@@ -583,6 +588,10 @@ class MegatronTrainRayActor(TrainRayActor):
                 scorer = PositionProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "tree_mask":
                 scorer = TreeMaskCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "tree_mask_no_env":
+                scorer = TreeMaskNoEnvCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "tree_mask_unfused":
+                scorer = TreeMaskUnfusedCandidateValueScorer(self.model, self.tokenizer, self.args)
             else:
                 raise ValueError(f"unknown RB candidate scoring backend: {backend}")
             result["candidate_values"] = scorer.score(samples, descriptors)
