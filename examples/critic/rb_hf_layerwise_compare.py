@@ -47,7 +47,44 @@ def tensor_error(reference: list[float], candidate: torch.Tensor) -> dict[str, f
     }
 
 
-def compare_hf_hidden_states(owner_trace: dict[str, Any], hidden_states: tuple[torch.Tensor, ...]) -> list[dict[str, Any]]:
+def _hook_output_tensor(output: Any) -> torch.Tensor:
+    if isinstance(output, tuple):
+        output = output[0]
+    if isinstance(output, list):
+        output = output[0]
+    if not hasattr(output, "detach"):
+        raise TypeError(f"hook output is not a tensor: {type(output)!r}")
+    return output
+
+
+def capture_hf_layer_outputs(model, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> tuple[Any, dict[int, torch.Tensor]]:
+    layers = getattr(getattr(model, "model", None), "layers", None)
+    if layers is None:
+        raise ValueError("HF model does not expose model.layers")
+
+    layer_outputs: dict[int, torch.Tensor] = {}
+    handles = []
+
+    def make_hook(layer_index: int):
+        def hook(_module, _inputs, output):
+            layer_outputs[layer_index] = _hook_output_tensor(output).detach()
+
+        return hook
+
+    for layer_index, layer in enumerate(layers):
+        handles.append(layer.register_forward_hook(make_hook(layer_index)))
+
+    try:
+        with torch.no_grad():
+            outputs = model(input_ids=input_ids, attention_mask=attention_mask)
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    return outputs, layer_outputs
+
+
+def compare_hf_layer_outputs(owner_trace: dict[str, Any], layer_outputs: dict[int, torch.Tensor]) -> list[dict[str, Any]]:
     rows = []
     read_index = int(owner_trace["read_index"])
     for layer in owner_trace["layers"]:
@@ -56,13 +93,14 @@ def compare_hf_hidden_states(owner_trace: dict[str, Any], hidden_states: tuple[t
             continue
         name = str(layer["name"])
         layer_index = int(name.rsplit(".", 1)[-1])
-        hf_hidden = hidden_states[layer_index + 1][0, read_index, :]
+        hf_output = layer_outputs[layer_index]
+        hf_hidden = hf_output[0, read_index, :]
         rows.append(
             {
                 "layer": name,
                 "layer_index": layer_index,
                 "megatron_shape": layer["shape"],
-                "hf_shape": list(hidden_states[layer_index + 1].shape),
+                "hf_shape": list(hf_output.shape),
                 **tensor_error(read_vector, hf_hidden),
             }
         )
@@ -109,11 +147,10 @@ def main() -> None:
     model.eval()
     input_ids = torch.tensor([owner_trace["tokens"]], dtype=torch.long, device=args.device)
     attention_mask = torch.ones_like(input_ids)
-    with torch.no_grad():
-        outputs = model(input_ids=input_ids, attention_mask=attention_mask, output_hidden_states=True)
+    outputs, layer_outputs = capture_hf_layer_outputs(model, input_ids=input_ids, attention_mask=attention_mask)
     seconds = time.perf_counter() - start
 
-    layer_rows = compare_hf_hidden_states(owner_trace, outputs.hidden_states)
+    layer_rows = compare_hf_layer_outputs(owner_trace, layer_outputs)
     hf_value = float(outputs.logits.reshape(-1)[0].detach().float().cpu())
     megatron_value = float(owner_trace["final_value"])
     summary = {

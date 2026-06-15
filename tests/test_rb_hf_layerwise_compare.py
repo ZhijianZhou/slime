@@ -1,7 +1,7 @@
 import torch
 
 from examples.critic.rb_hf_layerwise_compare import (
-    compare_hf_hidden_states,
+    compare_hf_layer_outputs,
     select_megatron_owner_trace,
     summarize_layer_errors,
 )
@@ -24,7 +24,7 @@ def test_select_megatron_owner_trace_requires_exactly_one_owner():
     assert owner is traces[1]
 
 
-def test_compare_hf_hidden_states_reports_layer_errors():
+def test_compare_hf_layer_outputs_reports_layer_errors():
     owner_trace = {
         "read_index": 1,
         "layers": [
@@ -40,13 +40,12 @@ def test_compare_hf_hidden_states_reports_layer_errors():
             },
         ],
     }
-    hidden_states = (
-        torch.zeros(1, 2, 2),
-        torch.tensor([[[0.0, 0.0], [1.25, 2.0]]]),
-        torch.tensor([[[0.0, 0.0], [2.5, 4.5]]]),
-    )
+    layer_outputs = {
+        0: torch.tensor([[[0.0, 0.0], [1.25, 2.0]]]),
+        1: torch.tensor([[[0.0, 0.0], [2.5, 4.5]]]),
+    }
 
-    rows = compare_hf_hidden_states(owner_trace, hidden_states)
+    rows = compare_hf_layer_outputs(owner_trace, layer_outputs)
     summary = summarize_layer_errors(rows)
 
     assert rows[0]["layer"] == "decoder.layers.0"
