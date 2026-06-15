@@ -205,6 +205,13 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Sequential implementation plan, not executed yet:
 
+  0. **No-RB sampled-sequence value baseline.**
+     - Add a baseline mode that scores only the real sampled trajectories, with no top-m candidate scoring and no RB assembly. This measures the critic time already needed to compute values on the actual sampled token sequence.
+     - Input shape: for each selected rollout sample, submit the real `tokens[:prompt_length + response_length]` or the same sampled-sequence span used by the existing critic value path; do not expand by candidates and do not read `rollout_topm_ids`.
+     - Output metrics: `sampled_sequence_num_requests`, `sampled_sequence_num_tokens`, `sampled_sequence_seconds`, `tokens_per_second`, and if using `/v1/score` LAST pooling only, also record whether the mode measures full-sequence value cost or only terminal-value score cost. The report must state this distinction explicitly.
+     - Preferred exact baseline if available: reuse the existing Megatron/slime critic `forward_only` value path for the real rollout batch, because training normally needs per-token values rather than only LAST values. If using SGLang `/v1/score` first for convenience, label it as a served terminal-value proxy, not the PPO critic-value cost.
+     - Comparison table: report `sampled_sequence_seconds` alongside RB candidate-only seconds, RB base seconds, and full RB seconds. This answers how much extra wall time RB candidate scoring adds over ordinary critic value computation when top-m is disabled.
+
   1. **Measurement hygiene and full-RB timing.**
      - Extend `examples/critic/rb_sglang_cache_baseline.py` summary with explicit `full_naive_seconds = naive_seconds + base_seconds`, `full_grouped_cache_seconds = grouped_cache_seconds + base_seconds`, and `full_speedup = full_naive_seconds / full_grouped_cache_seconds`.
      - Add repeat support, e.g. `--repeat 3`, writing per-repeat JSONL plus median/min timing fields. Keep one scorer process warm across repeats.
