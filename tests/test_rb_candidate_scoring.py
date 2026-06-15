@@ -8,6 +8,7 @@ from slime.backends.megatron_utils.rb_candidate_scoring import (
     build_candidate_descriptors,
     rollout_batch_to_samples,
     select_entropy_positions,
+    score_candidates_with_causal_env_probe_shape,
     score_candidates_with_causal_mask_probe_shape,
     score_candidates_with_causal_temp_probe_shape,
     score_candidates_with_causal_type_probe_shape,
@@ -436,6 +437,80 @@ def test_score_candidates_with_causal_type_probe_shape_keeps_window_size_none():
     assert model.seen_window_size_during_forward is None
     assert model.attention.attn_mask_type == "arbitrary"
     assert model.attention.window_size is None
+
+
+def test_score_candidates_with_causal_env_probe_shape_sets_env_without_context_mutation():
+    class FakeAttention:
+        def __init__(self):
+            self.attn_mask_type = "arbitrary"
+            self.window_size = None
+
+    class FakeModel:
+        def __init__(self):
+            self.attention = FakeAttention()
+            self.seen_attention_mask = "unset"
+            self.seen_position_ids = "unset"
+            self.seen_mask_type_during_forward = None
+            self.seen_window_size_during_forward = "unset"
+            self.seen_nvte_fused_attn = None
+            self.seen_nvte_unfused_attn = None
+
+        def modules(self):
+            return [self, self.attention]
+
+        def __call__(self, **kwargs):
+            self.seen_attention_mask = kwargs["attention_mask"]
+            self.seen_position_ids = kwargs["position_ids"]
+            self.seen_mask_type_during_forward = self.attention.attn_mask_type
+            self.seen_window_size_during_forward = self.attention.window_size
+            self.seen_nvte_fused_attn = os.environ.get("NVTE_FUSED_ATTN")
+            self.seen_nvte_unfused_attn = os.environ.get("NVTE_UNFUSED_ATTN")
+            return kwargs["input_ids"].float().unsqueeze(-1)
+
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+    model = FakeModel()
+    old_fused = os.environ.get("NVTE_FUSED_ATTN")
+    old_unfused = os.environ.get("NVTE_UNFUSED_ATTN")
+    os.environ["NVTE_FUSED_ATTN"] = "0"
+    os.environ["NVTE_UNFUSED_ATTN"] = "0"
+
+    try:
+        values = score_candidates_with_causal_env_probe_shape(model, [sample], [descriptor], args=None)
+
+        assert values == [999.0]
+        assert model.seen_attention_mask is None
+        assert model.seen_position_ids is None
+        assert model.seen_mask_type_during_forward == "arbitrary"
+        assert model.seen_window_size_during_forward is None
+        assert model.seen_nvte_fused_attn == "1"
+        assert model.seen_nvte_unfused_attn == "1"
+        assert model.attention.attn_mask_type == "arbitrary"
+        assert model.attention.window_size is None
+        assert os.environ.get("NVTE_FUSED_ATTN") == "0"
+        assert os.environ.get("NVTE_UNFUSED_ATTN") == "0"
+    finally:
+        if old_fused is None:
+            os.environ.pop("NVTE_FUSED_ATTN", None)
+        else:
+            os.environ["NVTE_FUSED_ATTN"] = old_fused
+        if old_unfused is None:
+            os.environ.pop("NVTE_UNFUSED_ATTN", None)
+        else:
+            os.environ["NVTE_UNFUSED_ATTN"] = old_unfused
 
 
 def test_score_candidates_with_position_probe_shape_uses_position_ids_without_mask():

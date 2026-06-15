@@ -88,6 +88,18 @@ class CausalTypeProbeShapeCandidateValueScorer(CandidateValueScorer):
         return score_candidates_with_causal_type_probe_shape(self.model, rollout_data, descriptors, self.args)
 
 
+class CausalEnvProbeShapeCandidateValueScorer(CandidateValueScorer):
+    name = "causal_env_probe"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_causal_env_probe_shape(self.model, rollout_data, descriptors, self.args)
+
+
 class CausalMaskProbeShapeCandidateValueScorer(CandidateValueScorer):
     name = "causal_mask_probe"
 
@@ -476,20 +488,32 @@ def _position_ids_are_contiguous(position_ids: torch.Tensor) -> bool:
 
 
 @contextmanager
-def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1)):
-    changed_modules = []
-    changed_window_sizes = []
+def _temporary_te_attention_env():
     changed_env = {
         name: os.environ.get(name)
         for name in ["NVTE_FUSED_ATTN", "NVTE_UNFUSED_ATTN"]
     }
+    os.environ["NVTE_FUSED_ATTN"] = "1"
+    os.environ["NVTE_UNFUSED_ATTN"] = "1"
+    try:
+        yield
+    finally:
+        for name, old_value in changed_env.items():
+            if old_value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old_value
+
+
+@contextmanager
+def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1)):
+    changed_modules = []
+    changed_window_sizes = []
     modules = getattr(model, "modules", None)
     if modules is None:
         yield
         return
 
-    os.environ["NVTE_FUSED_ATTN"] = "1"
-    os.environ["NVTE_UNFUSED_ATTN"] = "1"
     for module in modules():
         if hasattr(module, "attn_mask_type"):
             changed_modules.append((module, module.attn_mask_type))
@@ -498,17 +522,13 @@ def _temporary_attention_mask_type(model, attn_mask_type, window_size=(-1, -1)):
             changed_window_sizes.append((module, module.window_size))
             module.window_size = window_size
     try:
-        yield
+        with _temporary_te_attention_env():
+            yield
     finally:
         for module, old_attn_mask_type in changed_modules:
             module.attn_mask_type = old_attn_mask_type
         for module, old_window_size in changed_window_sizes:
             module.window_size = old_window_size
-        for name, old_value in changed_env.items():
-            if old_value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = old_value
 
 
 def _read_position_loss_mask(tokens: torch.Tensor, read_indices: Sequence[int]) -> torch.Tensor:
@@ -612,6 +632,29 @@ def critic_forward_values_causal_type(model, packed_tokens, args, loss_mask=None
     loss_mask = loss_mask.to(device)
 
     with torch.no_grad(), _temporary_attention_mask_type(model_chunk, AttnMaskType.causal, window_size=None):
+        output = model_chunk(
+            input_ids=tokens,
+            position_ids=None,
+            attention_mask=None,
+            labels=None,
+            packed_seq_params=None,
+            loss_mask=loss_mask,
+        )
+
+    if isinstance(output, tuple):
+        output = output[0]
+    return output.squeeze(-1).reshape(-1)
+
+
+def critic_forward_values_causal_env(model, packed_tokens, args, loss_mask=None):
+    model_chunk = _first_model_chunk(model)
+    device = _model_device(model_chunk)
+    tokens = packed_tokens.to(device)
+    if loss_mask is None:
+        loss_mask = torch.ones_like(tokens)
+    loss_mask = loss_mask.to(device)
+
+    with torch.no_grad(), _temporary_te_attention_env():
         output = model_chunk(
             input_ids=tokens,
             position_ids=None,
@@ -810,6 +853,30 @@ def score_candidates_with_causal_type_probe_shape(
         )
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
         candidate_values = critic_forward_values_causal_type(model, packed_tokens, args, loss_mask=loss_mask)
+        values.append(float(candidate_values[read_indices[0]].detach().cpu()))
+    return values
+
+
+def score_candidates_with_causal_env_probe_shape(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+) -> list[float]:
+    if not descriptors:
+        return []
+
+    pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    values = []
+    for descriptor in descriptors:
+        local_descriptor = replace(descriptor, sample_index=0)
+        packed_tokens, _, _, read_indices = build_arbitrary_probe_shape_inputs(
+            [rollout_data[descriptor.sample_index]],
+            [local_descriptor],
+            pad_to_multiple=pad_to_multiple,
+        )
+        loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
+        candidate_values = critic_forward_values_causal_env(model, packed_tokens, args, loss_mask=loss_mask)
         values.append(float(candidate_values[read_indices[0]].detach().cpu()))
     return values
 
