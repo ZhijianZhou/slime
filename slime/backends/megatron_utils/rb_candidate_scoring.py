@@ -186,6 +186,23 @@ def _module_trace_layers(model_chunk):
     return []
 
 
+def _module_trace_submodules(layer_entries, detail_layers: set[int]):
+    submodule_names = ["input_layernorm", "self_attention", "pre_mlp_layernorm", "mlp"]
+    entries = []
+    for layer_name, layer in layer_entries:
+        try:
+            layer_index = int(layer_name.rsplit(".", 1)[-1])
+        except ValueError:
+            continue
+        if layer_index not in detail_layers:
+            continue
+        for submodule_name in submodule_names:
+            submodule = getattr(layer, submodule_name, None)
+            if submodule is not None:
+                entries.append((f"{layer_name}.{submodule_name}", submodule))
+    return entries
+
+
 def _hook_output_tensor(output):
     if isinstance(output, tuple):
         output = output[0]
@@ -268,6 +285,13 @@ def trace_candidates_with_causal_prefix_probe_shape(
     pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
     tp_rank = int(getattr(args, "trace_tensor_model_parallel_rank", 0) or 0)
     tp_size = int(getattr(args, "tensor_model_parallel_size", 1) or 1)
+    detail_layers = getattr(args, "rb_trace_detail_layers", None) if args is not None else None
+    if detail_layers is None:
+        detail_layer_indices = {0}
+    elif isinstance(detail_layers, str):
+        detail_layer_indices = {int(item) for item in detail_layers.split(",") if item.strip()}
+    else:
+        detail_layer_indices = {int(item) for item in detail_layers}
     traces = []
     for descriptor in descriptors:
         local_descriptor = replace(descriptor, sample_index=0)
@@ -282,9 +306,10 @@ def trace_candidates_with_causal_prefix_probe_shape(
         tokens = packed_tokens.to(device)
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices).to(device)
         captured_layers = []
+        captured_submodules = []
         handles = []
 
-        def make_hook(name):
+        def make_hook(name, capture):
             def hook(_module, _inputs, output):
                 tensor = _hook_output_tensor(output)
                 if tensor is None:
@@ -296,7 +321,7 @@ def trace_candidates_with_causal_prefix_probe_shape(
                     tp_rank=tp_rank,
                     tp_size=tp_size,
                 )
-                captured_layers.append(
+                capture.append(
                     {
                         "name": name,
                         "shape": list(tensor.shape),
@@ -307,10 +332,15 @@ def trace_candidates_with_causal_prefix_probe_shape(
 
             return hook
 
-        for name, module in _module_trace_layers(model_chunk):
+        layer_entries = _module_trace_layers(model_chunk)
+        for name, module in layer_entries:
             register_forward_hook = getattr(module, "register_forward_hook", None)
             if register_forward_hook is not None:
-                handles.append(register_forward_hook(make_hook(name)))
+                handles.append(register_forward_hook(make_hook(name, captured_layers)))
+        for name, module in _module_trace_submodules(layer_entries, detail_layer_indices):
+            register_forward_hook = getattr(module, "register_forward_hook", None)
+            if register_forward_hook is not None:
+                handles.append(register_forward_hook(make_hook(name, captured_submodules)))
 
         try:
             with torch.no_grad():
@@ -335,6 +365,7 @@ def trace_candidates_with_causal_prefix_probe_shape(
             "read_index": read_index,
             "final_value": float(final_values[read_index].detach().cpu()),
             "layers": captured_layers,
+            "submodules": captured_submodules,
         }
         traces.append(trace)
 

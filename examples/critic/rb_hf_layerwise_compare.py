@@ -57,12 +57,27 @@ def _hook_output_tensor(output: Any) -> torch.Tensor:
     return output
 
 
-def capture_hf_layer_outputs(model, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> tuple[Any, dict[int, torch.Tensor]]:
+MEGATRON_TO_HF_SUBMODULE = {
+    "input_layernorm": "input_layernorm",
+    "self_attention": "self_attn",
+    "pre_mlp_layernorm": "post_attention_layernorm",
+    "mlp": "mlp",
+}
+
+
+def capture_hf_layer_outputs(
+    model,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    *,
+    detail_layers: set[int] | None = None,
+) -> tuple[Any, dict[int, torch.Tensor], dict[str, torch.Tensor]]:
     layers = getattr(getattr(model, "model", None), "layers", None)
     if layers is None:
         raise ValueError("HF model does not expose model.layers")
 
     layer_outputs: dict[int, torch.Tensor] = {}
+    submodule_outputs: dict[str, torch.Tensor] = {}
     handles = []
 
     def make_hook(layer_index: int):
@@ -71,8 +86,23 @@ def capture_hf_layer_outputs(model, input_ids: torch.Tensor, attention_mask: tor
 
         return hook
 
+    def make_named_hook(name: str):
+        def hook(_module, _inputs, output):
+            submodule_outputs[name] = _hook_output_tensor(output).detach()
+
+        return hook
+
+    if detail_layers is None:
+        detail_layers = {0}
+
     for layer_index, layer in enumerate(layers):
         handles.append(layer.register_forward_hook(make_hook(layer_index)))
+        if layer_index in detail_layers:
+            for hf_submodule_name in MEGATRON_TO_HF_SUBMODULE.values():
+                submodule = getattr(layer, hf_submodule_name, None)
+                if submodule is not None:
+                    name = f"model.layers.{layer_index}.{hf_submodule_name}"
+                    handles.append(submodule.register_forward_hook(make_named_hook(name)))
 
     try:
         with torch.no_grad():
@@ -81,7 +111,17 @@ def capture_hf_layer_outputs(model, input_ids: torch.Tensor, attention_mask: tor
         for handle in handles:
             handle.remove()
 
-    return outputs, layer_outputs
+    return outputs, layer_outputs, submodule_outputs
+
+
+def megatron_to_hf_submodule_name(megatron_name: str) -> str:
+    parts = megatron_name.split(".")
+    if len(parts) < 4:
+        raise ValueError(f"unexpected Megatron submodule name: {megatron_name}")
+    layer_index = int(parts[-2])
+    megatron_submodule = parts[-1]
+    hf_submodule = MEGATRON_TO_HF_SUBMODULE[megatron_submodule]
+    return f"model.layers.{layer_index}.{hf_submodule}"
 
 
 def compare_hf_layer_outputs(owner_trace: dict[str, Any], layer_outputs: dict[int, torch.Tensor]) -> list[dict[str, Any]]:
@@ -100,6 +140,28 @@ def compare_hf_layer_outputs(owner_trace: dict[str, Any], layer_outputs: dict[in
                 "layer": name,
                 "layer_index": layer_index,
                 "megatron_shape": layer["shape"],
+                "hf_shape": list(hf_output.shape),
+                **tensor_error(read_vector, hf_hidden),
+            }
+        )
+    return rows
+
+
+def compare_hf_submodule_outputs(owner_trace: dict[str, Any], submodule_outputs: dict[str, torch.Tensor]) -> list[dict[str, Any]]:
+    rows = []
+    read_index = int(owner_trace["read_index"])
+    for submodule in owner_trace.get("submodules", []):
+        read_vector = submodule.get("read_vector")
+        if read_vector is None:
+            continue
+        hf_name = megatron_to_hf_submodule_name(str(submodule["name"]))
+        hf_output = submodule_outputs[hf_name]
+        hf_hidden = hf_output[0, read_index, :]
+        rows.append(
+            {
+                "megatron_name": submodule["name"],
+                "hf_name": hf_name,
+                "megatron_shape": submodule["shape"],
                 "hf_shape": list(hf_output.shape),
                 **tensor_error(read_vector, hf_hidden),
             }
@@ -147,10 +209,16 @@ def main() -> None:
     model.eval()
     input_ids = torch.tensor([owner_trace["tokens"]], dtype=torch.long, device=args.device)
     attention_mask = torch.ones_like(input_ids)
-    outputs, layer_outputs = capture_hf_layer_outputs(model, input_ids=input_ids, attention_mask=attention_mask)
+    outputs, layer_outputs, submodule_outputs = capture_hf_layer_outputs(
+        model,
+        input_ids=input_ids,
+        attention_mask=attention_mask,
+        detail_layers={0},
+    )
     seconds = time.perf_counter() - start
 
     layer_rows = compare_hf_layer_outputs(owner_trace, layer_outputs)
+    submodule_rows = compare_hf_submodule_outputs(owner_trace, submodule_outputs)
     hf_value = float(outputs.logits.reshape(-1)[0].detach().float().cpu())
     megatron_value = float(owner_trace["final_value"])
     summary = {
@@ -167,10 +235,14 @@ def main() -> None:
         "megatron_final_value": megatron_value,
         "hf_final_value": hf_value,
         "final_abs_error": abs(megatron_value - hf_value),
+        "submodule_summary": summarize_layer_errors(submodule_rows),
     }
 
     with (output_dir / "rb_hf_layerwise_compare_layers.jsonl").open("w", encoding="utf-8") as handle:
         for row in layer_rows:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    with (output_dir / "rb_hf_layerwise_compare_submodules.jsonl").open("w", encoding="utf-8") as handle:
+        for row in submodule_rows:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     (output_dir / "rb_hf_layerwise_compare_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n",
