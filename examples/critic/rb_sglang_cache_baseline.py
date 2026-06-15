@@ -211,6 +211,18 @@ def count_request_tokens(requests_payload: list[dict[str, Any]]) -> int:
     return total
 
 
+def skipped_compare_summary(reason: str) -> dict[str, Any]:
+    return {
+        "skipped": True,
+        "reason": reason,
+        "num_values": 0,
+        "max_abs_error": None,
+        "mean_abs_error": None,
+        "p99_abs_error": None,
+        "passes_gate": None,
+    }
+
+
 def compare_scored_rows(
     left_rows: list[dict[str, Any]],
     right_rows: list[dict[str, Any]],
@@ -359,6 +371,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--topm", type=int, default=5)
     parser.add_argument("--max-samples", type=int)
     parser.add_argument("--max-response-positions-per-sample", type=int)
+    parser.add_argument("--skip-naive", action="store_true")
     parser.add_argument("--atol", type=float, default=1e-3)
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args()
@@ -398,9 +411,13 @@ def main() -> None:
         max_response_positions_per_sample=args.max_response_positions_per_sample,
     )
 
-    start = time.perf_counter()
-    naive_rows = score_requests(args.endpoint, naive_requests, timeout=args.timeout)
-    naive_seconds = time.perf_counter() - start
+    if args.skip_naive:
+        naive_rows = []
+        naive_seconds = 0.0
+    else:
+        start = time.perf_counter()
+        naive_rows = score_requests(args.endpoint, naive_requests, timeout=args.timeout)
+        naive_seconds = time.perf_counter() - start
 
     start = time.perf_counter()
     grouped_flush_rows = score_requests(
@@ -430,13 +447,17 @@ def main() -> None:
         baseline2_rows = score_requests(args.endpoint, baseline2_requests, timeout=args.timeout)
         baseline2_seconds = time.perf_counter() - start
 
-    single_item_candidate_compare_rows, single_item_candidate_compare_summary = compare_scored_rows(
-        naive_rows,
-        grouped_cache_rows,
-        left_name="single_item",
-        right_name="grouped_cache",
-        atol=args.atol,
-    )
+    if args.skip_naive:
+        single_item_candidate_compare_rows = []
+        single_item_candidate_compare_summary = skipped_compare_summary("single_item")
+    else:
+        single_item_candidate_compare_rows, single_item_candidate_compare_summary = compare_scored_rows(
+            naive_rows,
+            grouped_cache_rows,
+            left_name="single_item",
+            right_name="grouped_cache",
+            atol=args.atol,
+        )
     cache_candidate_compare_rows, cache_candidate_compare_summary = compare_scored_rows(
         grouped_flush_rows,
         grouped_cache_rows,
@@ -444,16 +465,20 @@ def main() -> None:
         right_name="grouped_cache",
         atol=args.atol,
     )
-    naive_rb_rows = compute_rb_values(samples, naive_rows, base_rows)
+    naive_rb_rows = [] if args.skip_naive else compute_rb_values(samples, naive_rows, base_rows)
     grouped_flush_rb_rows = compute_rb_values(samples, grouped_flush_rows, base_rows)
     grouped_cache_rb_rows = compute_rb_values(samples, grouped_cache_rows, base_rows)
-    single_item_rb_compare_rows, single_item_rb_compare_summary = compare_rb_rows(
-        naive_rb_rows,
-        grouped_cache_rb_rows,
-        left_name="single_item",
-        right_name="grouped_cache",
-        atol=args.atol,
-    )
+    if args.skip_naive:
+        single_item_rb_compare_rows = []
+        single_item_rb_compare_summary = skipped_compare_summary("single_item_rb")
+    else:
+        single_item_rb_compare_rows, single_item_rb_compare_summary = compare_rb_rows(
+            naive_rb_rows,
+            grouped_cache_rb_rows,
+            left_name="single_item",
+            right_name="grouped_cache",
+            atol=args.atol,
+        )
     cache_rb_compare_rows, cache_rb_compare_summary = compare_rb_rows(
         grouped_flush_rb_rows,
         grouped_cache_rb_rows,
@@ -468,7 +493,7 @@ def main() -> None:
         "benchmark_summary": args.benchmark_summary,
         "benchmark_values": args.benchmark_values,
         **workload_summary,
-        "num_candidates": len(naive_rows),
+        "num_candidates": workload_summary["num_candidates"],
         "num_positions": len(base_rows),
         "naive_num_requests": len(naive_requests),
         "grouped_flush_num_requests": len(grouped_requests),
@@ -478,11 +503,12 @@ def main() -> None:
         "grouped_flush_seconds": grouped_flush_seconds,
         "grouped_cache_seconds": grouped_cache_seconds,
         "base_seconds": base_seconds,
-        "full_naive_seconds": naive_seconds + base_seconds,
+        "skip_naive": bool(args.skip_naive),
+        "full_naive_seconds": None if args.skip_naive else naive_seconds + base_seconds,
         "full_grouped_cache_seconds": grouped_cache_seconds + base_seconds,
         "full_speedup": (
             (naive_seconds + base_seconds) / (grouped_cache_seconds + base_seconds)
-            if grouped_cache_seconds + base_seconds > 0
+            if not args.skip_naive and grouped_cache_seconds + base_seconds > 0
             else None
         ),
         "baseline2_sglang_kind": "terminal_value_proxy" if args.mode == "full_sequence" else None,
@@ -495,7 +521,11 @@ def main() -> None:
             else None
         ),
         "baseline2_sglang_cache_mode": "flush_once_before_terminal_proxy" if args.mode == "full_sequence" else None,
-        "single_item_speedup": naive_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None,
+        "single_item_speedup": (
+            naive_seconds / grouped_cache_seconds
+            if not args.skip_naive and grouped_cache_seconds > 0
+            else None
+        ),
         "cache_speedup": (
             grouped_flush_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None
         ),

@@ -8,6 +8,7 @@ from examples.critic.rb_sglang_cache_baseline import (
     build_naive_score_requests,
     build_sampled_sequence_terminal_requests,
     summarize_request_workload,
+    skipped_compare_summary,
     compare_scored_rows,
     compute_rb_values,
     score_requests,
@@ -193,6 +194,20 @@ def test_build_sampled_sequence_terminal_requests_scores_real_sequence_last_toke
             ],
         },
     ]
+
+
+def test_skipped_compare_summary_marks_gate_as_not_applicable():
+    summary = skipped_compare_summary("single_item")
+
+    assert summary == {
+        "skipped": True,
+        "reason": "single_item",
+        "num_values": 0,
+        "max_abs_error": None,
+        "mean_abs_error": None,
+        "p99_abs_error": None,
+        "passes_gate": None,
+    }
 
 
 def test_compare_scored_rows_reports_value_differences_by_candidate_key():
