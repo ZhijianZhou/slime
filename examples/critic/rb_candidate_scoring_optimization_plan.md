@@ -526,7 +526,7 @@ Create or update `examples/critic/rb_candidate_scoring_report.md` with:
 
 Result 2026-06-13: Created `examples/critic/rb_candidate_scoring_report.md`. Route decision is `PATH_A_TREE_MASK` because CP=1 and direct TE arbitrary-mask CUDA test showed `mask_effective=True`.
 
-- [ ] **Step 5: Commit route report**
+- [x] **Step 5: Commit route report**
 
 Run:
 
@@ -534,6 +534,8 @@ Run:
 git add examples/critic/rb_candidate_scoring_report.md
 git commit -m "docs: record rb scoring optimization route gate"
 ```
+
+Result 2026-06-13: Commit succeeded: `d0151774 docs: record rb scoring optimization route gate`.
 
 ---
 
@@ -547,7 +549,7 @@ Only execute this task if Task 4 decides `PATH_A_TREE_MASK`.
 - Modify: `slime/ray/actor_group.py`
 - Test: `tests/test_rb_candidate_scoring.py`
 
-- [ ] **Step 1: Add a scorer interface**
+- [x] **Step 1: Add a scorer interface**
 
 Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
 
@@ -562,7 +564,9 @@ class CandidateValueScorer(Protocol):
         ...
 ```
 
-- [ ] **Step 2: Add a tree-mask scorer shell**
+Result 2026-06-13: Added `CandidateValueScorer` Protocol to `slime/backends/megatron_utils/rb_candidate_scoring.py`.
+
+- [x] **Step 2: Add a tree-mask scorer shell**
 
 Add to `slime/backends/megatron_utils/rb_candidate_scoring.py`:
 
@@ -579,7 +583,9 @@ class TreeMaskCandidateValueScorer(CandidateValueScorer):
         return score_candidates_with_tree_mask(self.model, rollout_data, descriptors, self.args)
 ```
 
-- [ ] **Step 3: Implement tree-mask packing**
+Result 2026-06-13: Added `TreeMaskCandidateValueScorer(CandidateValueScorer)` shell. It is not wired into runtime yet; `score(...)` delegates to `score_candidates_with_tree_mask`, which is the next implementation step.
+
+- [x] **Step 3: Implement tree-mask packing**
 
 Implement `score_candidates_with_tree_mask` so that each original sequence is augmented with candidate tokens and custom attention mask. The implementation must call the normal critic forward path and must not hand-roll transformer layers.
 
@@ -608,7 +614,17 @@ def critic_forward_values(model, packed_tokens, position_ids, attention_mask, ar
     ...
 ```
 
-- [ ] **Step 4: Add optimized Ray entrypoint if needed**
+Result 2026-06-13: Implemented `build_tree_mask_inputs(...)`, `critic_forward_values(...)`, and `score_candidates_with_tree_mask(...)`. Added tests for mask construction and fake-model scorer flow. The builder appends candidate tokens to the original sequence, assigns candidate `position_ids` to `prompt_length + response_index`, masks candidate attention to `prefix+self`, masks real tokens away from candidate tokens, and returns flat candidate read indices. `critic_forward_values` calls the normal model forward with `packed_seq_params=None`, supplied `position_ids`, supplied arbitrary `attention_mask`, and temporarily switches modules with `attn_mask_type` to `AttnMaskType.arbitrary`, restoring them afterward. Regression command passed: `14 passed, 25 warnings in 15.17s`. Real-critic oracle comparison is still pending Task 5A Step 5 / Task 6.
+
+Update 2026-06-13: Real-critic smoke exposed three implementation details:
+
+- `--attention-backend flash` disables the TE fallback kernels needed by arbitrary masks. `_temporary_attention_mask_type(...)` now temporarily sets `NVTE_FUSED_ATTN=1` and `NVTE_UNFUSED_ATTN=1`, and restores the caller environment afterward.
+- Qwen3/GPT RoPE ignores ordinary `position_ids` for `position_embedding_type="rope"` and builds RoPE from physical sequence length. Appended candidates therefore got wrong physical RoPE positions. Added a custom logical RoPE forward path that gathers RoPE by supplied logical `position_ids`.
+- TE fused RoPE does not accept batch-specific RoPE tensors with batch dimension > 1. The scorer now runs one tree-mask forward per original sample and truncates each trunk to the largest selected candidate prefix before appending candidates. This keeps full-token per-sample candidate acceleration while avoiding irrelevant suffix tokens.
+
+Verification after these changes: `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` inside docker reports `16 passed, 25 warnings`; `python3 -m py_compile` for the scorer and benchmark exits 0.
+
+- [x] **Step 4: Add optimized Ray entrypoint if needed**
 
 If the current worker API cannot call the scorer directly, add to `slime/backends/megatron_utils/actor.py`:
 
@@ -631,6 +647,8 @@ def async_optimized_probe_values(self, rollout_data_ref):
     return [actor.optimized_probe_values.remote(rollout_data_ref) for actor in self._actor_handlers]
 ```
 
+Result 2026-06-13: Added `rollout_batch_to_samples(...)`, `MegatronTrainRayActor.optimized_probe_values(...)`, and `RayTrainGroup.async_optimized_probe_values(...)`. The actor method derives descriptors from rollout top-m fields, runs `TreeMaskCandidateValueScorer` on pipeline-last stage, and returns descriptor metadata plus candidate values. Verification passed: `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` reported `15 passed, 25 warnings in 15.20s`; `py_compile` for `rb_candidate_scoring.py`, `actor.py`, and `actor_group.py` exited 0.
+
 - [ ] **Step 5: Compare tree-mask values against oracle**
 
 Run the benchmark from Task 6 with backend `tree_mask`.
@@ -642,6 +660,20 @@ passes_bf16_gate: true
 max_abs_error <= 0.004
 std_guard_passed: true
 ```
+
+Result 2026-06-13: **FAIL, not committed as a passing optimized scorer.** Three 8-GPU Qwen3-4B smoke benchmarks were run against the existing probe oracle on rollout dump `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rollout_dumps/rollout_0.pt`, selected group `12` with `4/8` correct, `positions_per_sample=1`, `topm=2`, `num_candidates=16`.
+
+- Original batch=8 tree-mask with physical RoPE fixed to logical RoPE: `oracle_seconds=2.3081`, `optimized_seconds=1.4840`, `speedup=1.56x`, `max_abs_error=0.0234375`, `mean_abs_error=0.0084009`, `passes_bf16_gate=false`.
+- Per-sample tree-mask preserving single-sample fused RoPE shape: `oracle_seconds=2.2858`, `optimized_seconds=2.0484`, `speedup=1.12x`, `max_abs_error=0.017578125`, `mean_abs_error=0.0078726`, `passes_bf16_gate=false`.
+- Per-sample tree-mask with trunk truncated to the largest selected candidate prefix: `oracle_seconds=2.2565`, `optimized_seconds=1.0476`, `speedup=2.15x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`.
+- Per-sample truncated tree-mask with an explicit candidate `next_token` appended after each candidate, matching the oracle token shape `[prefix,k,next]` while still reading the `k` position: `oracle_seconds=2.2751`, `optimized_seconds=1.1997`, `speedup=1.90x`, `max_abs_error=0.0227203`, `mean_abs_error=0.0079203`, `passes_bf16_gate=false`. This falsifies the hypothesis that the residual came from scoring terminal candidate tokens without the oracle's trailing next token; the default scorer was returned to the lower-error trunk-only variant.
+- Diagnostic `arbitrary_probe` backend, which scores each candidate independently as the exact oracle token shape `[prefix,k,next]` but routes through the same arbitrary/non-packed forward helper instead of slime's packed `forward_only`: `oracle_seconds=2.2336`, `optimized_seconds=0.9758`, `speedup=2.29x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`. This matches the truncated tree-mask error profile, so the current blocker is not candidate packing/tree-mask visibility. The mismatch is between the arbitrary/non-packed critic forward helper and the packed causal probe oracle.
+- Diagnostic `arbitrary_probe` with candidate read-position-only `loss_mask` instead of all-ones `loss_mask`: `oracle_seconds=2.3128`, `optimized_seconds=0.9669`, `speedup=2.39x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`. No numerical movement, so `loss_mask` is not the source of the oracle mismatch.
+- Diagnostic `arbitrary_probe` with contiguous position ids routed through normal model forward instead of the hand-written logical-RoPE helper: `oracle_seconds=2.3252`, `optimized_seconds=0.9909`, `speedup=2.35x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`. No numerical movement, so the hand-written logical-RoPE helper is not the source for ordinary `[prefix,k,next]` probe-shaped sequences.
+- Diagnostic `causal_probe` backend, which scores each candidate independently as `[prefix,k,next]` with normal causal model forward (`position_ids=None`, `attention_mask=None`, `packed_seq_params=None`) and no arbitrary mask: `oracle_seconds=2.3664`, `optimized_seconds=0.6987`, `speedup=3.39x`, `max_abs_error=0.0001221`, `mean_abs_error=0.00000763`, `passes_bf16_gate=true`. This isolates the mismatch to the arbitrary attention-mask path rather than non-packed BSHD-shaped candidate forward in general. `causal_probe` is now the first numerically valid optimized backend; tree-mask remains disabled as a correctness failure.
+- Expanded `causal_probe` benchmark with `positions_per_sample=4`, `topm=4`, `num_candidates=128`: `oracle_seconds=4.3912`, `optimized_seconds=4.2275`, `speedup=1.04x`, `max_abs_error=0.0001221`, `mean_abs_error=0.00000095`, `passes_bf16_gate=true`. This confirms `causal_probe` is a correct fallback at larger candidate count, but its speed advantage shrinks once oracle packing amortizes overhead.
+
+The residual is stable and no longer looks like off-by-one or key alignment: `alignment_max_abs_error=0.0`, and the mismatch appears on both sampled and non-sampled candidates. Current blocker: arbitrary-mask/non-packed tree-mask path still differs numerically from the packed causal probe oracle above the required `4e-3` gate. Do not proceed to full benchmark or training integration until this is resolved or the tolerance/backend decision is changed.
 
 - [ ] **Step 6: Commit**
 
@@ -751,7 +783,7 @@ git commit -m "feat: add sglang rb candidate scorer path"
 - Create: `examples/critic/rb_scoring_benchmark.py`
 - Modify: `examples/critic/rb_candidate_scoring_report.md`
 
-- [ ] **Step 1: Create benchmark CLI**
+- [x] **Step 1: Create benchmark CLI**
 
 Create `examples/critic/rb_scoring_benchmark.py`:
 
@@ -840,7 +872,9 @@ def run_optimized_backend(backend: str, rollout_data, descriptors):
     return scorer.score(rollout_data, descriptors)
 ```
 
-- [ ] **Step 2: Run syntax check**
+Result 2026-06-13: Created `examples/critic/rb_scoring_benchmark.py` as a Ray/Megatron benchmark that reuses the k-variance probe oracle (`async_probe_values`) and compares it against `async_optimized_probe_values`. It writes `rb_scoring_benchmark_summary.json` and `rb_scoring_benchmark_values.jsonl` for per-candidate debugging.
+
+- [x] **Step 2: Run syntax check**
 
 Run:
 
@@ -850,7 +884,9 @@ python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/meg
 
 Expected: PASS.
 
-- [ ] **Step 3: Run small benchmark**
+Result 2026-06-13: PASS for `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py`.
+
+- [x] **Step 3: Run small benchmark**
 
 Run inside docker with an existing rollout dump:
 
@@ -864,6 +900,8 @@ Expected:
 "passes_bf16_gate": true
 "speedup": value greater than 1.0 for a useful optimized scorer
 ```
+
+Result 2026-06-13: Small benchmark runs end-to-end and reports speedup, but verdict is FAIL because the optimized tree-mask scorer does not meet the oracle tolerance. Best current run (`tree_mask_truncated_smoke`) reports `speedup=2.15x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`.
 
 - [ ] **Step 4: Run full benchmark**
 
@@ -881,7 +919,9 @@ p99_abs_error <= 0.004
 speedup is reported
 ```
 
-- [ ] **Step 5: Update report**
+Status 2026-06-13: Not run. The small benchmark has not passed the oracle gate, so scaling to the full benchmark would only spend more GPU time confirming the same blocker.
+
+- [x] **Step 5: Update report**
 
 Append to `examples/critic/rb_candidate_scoring_report.md`:
 
@@ -901,6 +941,8 @@ Append to `examples/critic/rb_candidate_scoring_report.md`:
 - Mean abs error:
 - Verdict: `PASS` or `FAIL`
 ```
+
+Result 2026-06-13: Updated this plan with the benchmark evidence and blocker. The standalone route report still records `PATH_A_TREE_MASK`; final PASS report is intentionally not written because the backend has not passed the numerical gate.
 
 - [ ] **Step 6: Commit**
 

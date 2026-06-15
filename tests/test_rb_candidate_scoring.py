@@ -1,9 +1,14 @@
 import math
+import os
 
 from slime.backends.megatron_utils.rb_candidate_scoring import (
     CandidateDescriptor,
+    build_arbitrary_probe_shape_inputs,
+    build_tree_mask_inputs,
     build_candidate_descriptors,
+    rollout_batch_to_samples,
     select_entropy_positions,
+    score_candidates_with_tree_mask,
     summarize_value_errors,
 )
 from examples.critic.k_variance_probe import build_probe_candidate_tokens
@@ -76,3 +81,207 @@ def test_summarize_value_errors_reports_max_mean_and_p99():
     assert round(summary["mean_abs_error"], 6) == 0.0025
     assert summary["num_values"] == 4
     assert summary["passes_bf16_gate"] is True
+
+
+def test_build_tree_mask_inputs_appends_candidates_with_prefix_self_mask():
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    tokens, position_ids, attention_mask, read_indices = build_tree_mask_inputs([sample], [descriptor])
+
+    assert tokens.tolist() == [[10, 11, 20, 21, 22, 999]]
+    assert position_ids.tolist() == [[0, 1, 2, 3, 4, 3]]
+    assert read_indices == [5]
+
+    candidate_mask = attention_mask[0, 0, 5].tolist()
+    assert candidate_mask == [False, False, False, True, True, False]
+    assert attention_mask[0, 0, 4, 5].item() is True
+
+
+def test_build_tree_mask_inputs_can_pad_sequence_length_to_tp_multiple():
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    tokens, _, attention_mask, read_indices = build_tree_mask_inputs([sample], [descriptor], pad_to_multiple=8)
+
+    assert tokens.shape == (1, 8)
+    assert attention_mask.shape == (1, 1, 8, 8)
+    assert read_indices == [5]
+    assert tokens[0, 6:].tolist() == [0, 0]
+
+
+def test_build_tree_mask_inputs_can_include_candidate_next_token():
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    tokens, position_ids, attention_mask, read_indices = build_tree_mask_inputs(
+        [sample],
+        [descriptor],
+        truncate_to_candidate_prefix=True,
+        include_candidate_next_token=True,
+    )
+
+    assert tokens.tolist() == [[10, 11, 20, 999, 22]]
+    assert position_ids.tolist() == [[0, 1, 2, 3, 4]]
+    assert read_indices == [3]
+    assert attention_mask[0, 0, 3].tolist() == [False, False, False, False, True]
+    assert attention_mask[0, 0, 4].tolist() == [False, False, False, False, False]
+
+
+def test_build_arbitrary_probe_shape_inputs_matches_oracle_token_shape():
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    tokens, position_ids, attention_mask, read_indices = build_arbitrary_probe_shape_inputs([sample], [descriptor])
+
+    assert tokens.tolist() == [[10, 11, 20, 999, 22]]
+    assert position_ids.tolist() == [[0, 1, 2, 3, 4]]
+    assert read_indices == [3]
+    assert attention_mask[0, 0, 3].tolist() == [False, False, False, False, True]
+
+
+def test_score_candidates_with_tree_mask_reads_candidate_values_and_restores_mask_type():
+    class FakeAttention:
+        def __init__(self):
+            self.attn_mask_type = "causal"
+            self.window_size = (-1, 0)
+
+    class FakeModel:
+        def __init__(self):
+            self.attention = FakeAttention()
+            self.seen_attention_mask = None
+            self.seen_position_ids = None
+            self.seen_mask_type_during_forward = None
+            self.seen_window_size_during_forward = None
+            self.seen_nvte_fused_attn = None
+            self.seen_nvte_unfused_attn = None
+
+        def modules(self):
+            return [self, self.attention]
+
+        def __call__(self, **kwargs):
+            self.seen_attention_mask = kwargs["attention_mask"]
+            self.seen_position_ids = kwargs["position_ids"]
+            self.seen_mask_type_during_forward = self.attention.attn_mask_type
+            self.seen_window_size_during_forward = self.attention.window_size
+            self.seen_nvte_fused_attn = os.environ.get("NVTE_FUSED_ATTN")
+            self.seen_nvte_unfused_attn = os.environ.get("NVTE_UNFUSED_ATTN")
+            return kwargs["input_ids"].float().unsqueeze(-1)
+
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+    model = FakeModel()
+    old_fused = os.environ.get("NVTE_FUSED_ATTN")
+    old_unfused = os.environ.get("NVTE_UNFUSED_ATTN")
+    os.environ["NVTE_FUSED_ATTN"] = "0"
+    os.environ["NVTE_UNFUSED_ATTN"] = "0"
+
+    try:
+        values = score_candidates_with_tree_mask(model, [sample], [descriptor], args=None)
+
+        assert values == [999.0]
+        assert model.seen_attention_mask is not None
+        assert model.seen_position_ids.tolist() == [[0, 1, 2, 3]]
+        assert getattr(model.seen_mask_type_during_forward, "name", model.seen_mask_type_during_forward) == "arbitrary"
+        assert model.seen_window_size_during_forward == (-1, -1)
+        assert model.seen_nvte_fused_attn == "1"
+        assert model.seen_nvte_unfused_attn == "1"
+        assert model.attention.attn_mask_type == "causal"
+        assert model.attention.window_size == (-1, 0)
+        assert os.environ.get("NVTE_FUSED_ATTN") == "0"
+        assert os.environ.get("NVTE_UNFUSED_ATTN") == "0"
+    finally:
+        if old_fused is None:
+            os.environ.pop("NVTE_FUSED_ATTN", None)
+        else:
+            os.environ["NVTE_FUSED_ATTN"] = old_fused
+        if old_unfused is None:
+            os.environ.pop("NVTE_UNFUSED_ATTN", None)
+        else:
+            os.environ["NVTE_UNFUSED_ATTN"] = old_unfused
+
+
+def test_rollout_batch_to_samples_derives_prompt_length_and_topm_fields():
+    rollout_batch = {
+        "tokens": [[1, 2, 10, 11]],
+        "response_lengths": [2],
+        "rollout_topm_ids": [[[101], [201]]],
+        "rollout_topm_logprobs": [[[-0.1], [-0.2]]],
+    }
+
+    samples = rollout_batch_to_samples(rollout_batch)
+
+    assert samples == [
+        {
+            "tokens": [1, 2, 10, 11],
+            "response_length": 2,
+            "prompt_length": 2,
+            "rollout_topm_ids": [[101], [201]],
+            "rollout_topm_logprobs": [[-0.1], [-0.2]],
+        }
+    ]

@@ -34,6 +34,13 @@ from .hf_checkpoint_saver import save_hf_model_to_path
 from .initialize import init, is_megatron_main_rank
 from .loss import compute_advantages_and_returns, get_log_probs_and_entropy, get_values
 from .model import forward_only, initialize_model_and_optimizer, save, train
+from .rb_candidate_scoring import (
+    ArbitraryProbeShapeCandidateValueScorer,
+    CausalProbeShapeCandidateValueScorer,
+    TreeMaskCandidateValueScorer,
+    build_candidate_descriptors,
+    rollout_batch_to_samples,
+)
 from .update_weight.common import named_params_and_buffers
 from .update_weight.update_weight_from_disk import UpdateWeightFromDisk
 from .update_weight.update_weight_from_distributed import UpdateWeightFromDistributed
@@ -293,6 +300,50 @@ class MegatronTrainRayActor(TrainRayActor):
                     )
                 )
             ]
+        if "rollout_topm_ids" in rollout_data:
+            rollout_data["rollout_topm_ids"] = [
+                torch.tensor(
+                    slice_log_prob_with_cp(
+                        topm_ids,
+                        total_length,
+                        response_length,
+                        self.args.qkv_format,
+                        rollout_data["max_seq_lens"][i] if self.args.qkv_format == "bshd" else None,
+                    ),
+                    device=torch.cuda.current_device(),
+                    dtype=torch.long,
+                )
+                for i, (topm_ids, total_length, response_length) in enumerate(
+                    zip(
+                        rollout_data["rollout_topm_ids"],
+                        rollout_data["total_lengths"],
+                        rollout_data["response_lengths"],
+                        strict=False,
+                    )
+                )
+            ]
+        if "rollout_topm_logprobs" in rollout_data:
+            rollout_data["rollout_topm_logprobs"] = [
+                torch.tensor(
+                    slice_log_prob_with_cp(
+                        topm_logprobs,
+                        total_length,
+                        response_length,
+                        self.args.qkv_format,
+                        rollout_data["max_seq_lens"][i] if self.args.qkv_format == "bshd" else None,
+                    ),
+                    device=torch.cuda.current_device(),
+                    dtype=torch.float32,
+                )
+                for i, (topm_logprobs, total_length, response_length) in enumerate(
+                    zip(
+                        rollout_data["rollout_topm_logprobs"],
+                        rollout_data["total_lengths"],
+                        rollout_data["response_lengths"],
+                        strict=False,
+                    )
+                )
+            ]
         if "rollout_routed_experts" in rollout_data:
             rollout_data["rollout_routed_experts"] = [
                 torch.from_numpy(r) for r in rollout_data["rollout_routed_experts"]
@@ -449,6 +500,83 @@ class MegatronTrainRayActor(TrainRayActor):
 
             return {"values": tensors_to_cpu(rollout_data["values"])}
         return {}
+
+    def get_train_parallel_config(self):
+        return self.train_parallel_config
+
+    def probe_values(self, rollout_data_ref: Box):
+        """Run critic value forward-only for offline diagnostics."""
+        if self.args.offload_train:
+            self.wake_up()
+
+        rollout_data = self._get_rollout_data(rollout_data_ref)
+        data_iterator = get_data_iterator(rollout_data)
+        values = forward_only(get_values, self.args, self.model, data_iterator, rollout_data["num_microbatches"])
+
+        result = {
+            "dp_rank": mpu.get_data_parallel_rank(with_context_parallel=False),
+            "tp_rank": mpu.get_tensor_model_parallel_rank(),
+            "pp_rank": mpu.get_pipeline_model_parallel_rank(),
+            "is_pipeline_last_stage": mpu.is_pipeline_last_stage(),
+            "sample_indices": rollout_data.get("sample_indices", []),
+        }
+        if mpu.is_pipeline_last_stage() and "values" in values:
+            from slime.backends.megatron_utils.data import tensors_to_cpu
+
+            result["values"] = tensors_to_cpu(values["values"])
+
+        if self.args.offload_train:
+            del rollout_data
+            self.sleep()
+
+        return result
+
+    def optimized_probe_values(self, rollout_data_ref: Box):
+        """Run optimized RB candidate value scoring for offline diagnostics."""
+        if self.args.offload_train:
+            self.wake_up()
+
+        rollout_data = self._get_rollout_data(rollout_data_ref)
+        samples = rollout_batch_to_samples(rollout_data)
+        positions_per_sample = getattr(
+            self.args,
+            "rb_positions_per_sample",
+            getattr(self.args, "probe_positions_per_sample", 1),
+        )
+        topm = getattr(self.args, "rb_candidate_topm", getattr(self.args, "probe_topm", 10))
+        descriptors = build_candidate_descriptors(samples, positions_per_sample=positions_per_sample, topm=topm)
+        sample_indices = rollout_data.get("sample_indices", list(range(len(samples))))
+        descriptor_payload = []
+        for descriptor in descriptors:
+            item = descriptor.__dict__.copy()
+            item["global_sample_index"] = int(sample_indices[descriptor.sample_index])
+            descriptor_payload.append(item)
+
+        result = {
+            "dp_rank": mpu.get_data_parallel_rank(with_context_parallel=False),
+            "tp_rank": mpu.get_tensor_model_parallel_rank(),
+            "pp_rank": mpu.get_pipeline_model_parallel_rank(),
+            "is_pipeline_last_stage": mpu.is_pipeline_last_stage(),
+            "num_descriptors": len(descriptors),
+            "descriptors": descriptor_payload,
+        }
+        if mpu.is_pipeline_last_stage():
+            backend = getattr(self.args, "rb_candidate_backend", "tree_mask")
+            if backend == "arbitrary_probe":
+                scorer = ArbitraryProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "causal_probe":
+                scorer = CausalProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "tree_mask":
+                scorer = TreeMaskCandidateValueScorer(self.model, self.tokenizer, self.args)
+            else:
+                raise ValueError(f"unknown RB candidate scoring backend: {backend}")
+            result["candidate_values"] = scorer.score(samples, descriptors)
+
+        if self.args.offload_train:
+            del rollout_data
+            self.sleep()
+
+        return result
 
     def train_actor(self, rollout_id: int, rollout_data: RolloutBatch, external_data=None) -> None:
         # Create data iterator for log_probs and train.

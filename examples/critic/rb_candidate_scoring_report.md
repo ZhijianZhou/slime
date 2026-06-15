@@ -10,3 +10,11 @@
 - TE attention accepts custom mask without bypass: yes. `TEDotProductAttention.forward` takes `attention_mask` and passes it into TE `super().forward(...)` with `attn_mask_type=attn_mask_type.name`.
 - Minimal mask-effect test: direct TE `DotProductAttention(attn_mask_type="arbitrary")` on CUDA returned output shape `(3, 1, 8)` and `max_diff=2.8125` between unmasked and masked arbitrary-mask runs.
 - Decision: `PATH_A_TREE_MASK`.
+
+## Candidate Scoring Benchmarks
+
+- Tree-mask/arbitrary-mask backend is not numerically valid yet. Best tree-mask run on 16 candidates: `speedup=2.15x`, `max_abs_error=0.015625`, `mean_abs_error=0.0060663`, `passes_bf16_gate=false`.
+- Diagnostics isolated the mismatch to arbitrary attention masks. `arbitrary_probe` uses exact `[prefix,k,next]` token shape but arbitrary mask and still fails with `max_abs_error=0.015625`; `causal_probe` uses the same token shape with normal causal forward and passes.
+- `causal_probe` 16-candidate smoke: `speedup=3.39x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
+- `causal_probe` 128-candidate smoke: `speedup=1.04x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
+- Verdict: `causal_probe` is a correct fallback backend; tree-mask remains disabled until arbitrary-mask forward matches the probe oracle within `4e-3`.
