@@ -53,6 +53,7 @@ def add_benchmark_arguments(parser: argparse.ArgumentParser) -> argparse.Argumen
             "arbitrary_probe",
             "causal_mask_probe",
             "causal_probe",
+            "causal_prefix_probe",
             "causal_temp_probe",
             "causal_type_probe",
             "causal_env_probe",

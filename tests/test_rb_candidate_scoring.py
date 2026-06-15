@@ -4,6 +4,7 @@ import os
 from slime.backends.megatron_utils.rb_candidate_scoring import (
     CandidateDescriptor,
     build_arbitrary_probe_shape_inputs,
+    build_prefix_candidate_last_inputs,
     build_tree_mask_inputs,
     build_candidate_descriptors,
     rollout_batch_to_samples,
@@ -211,6 +212,31 @@ def test_build_arbitrary_probe_shape_inputs_matches_oracle_token_shape():
     assert position_ids.tolist() == [[0, 1, 2, 3, 4]]
     assert read_indices == [3]
     assert attention_mask[0, 0, 3].tolist() == [False, False, False, False, True]
+
+
+def test_build_prefix_candidate_last_inputs_matches_sglang_score_shape():
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    tokens, position_ids, attention_mask, read_indices = build_prefix_candidate_last_inputs([sample], [descriptor])
+
+    assert tokens.tolist() == [[10, 11, 20, 999]]
+    assert position_ids.tolist() == [[0, 1, 2, 3]]
+    assert read_indices == [3]
+    assert attention_mask[0, 0, 3].tolist() == [False, False, False, False]
 
 
 def test_score_candidates_with_tree_mask_reads_candidate_values_and_restores_mask_type():

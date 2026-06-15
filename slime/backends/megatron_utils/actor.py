@@ -39,6 +39,7 @@ from .rb_candidate_scoring import (
     CausalEnvProbeShapeCandidateValueScorer,
     CausalMaskProbeShapeCandidateValueScorer,
     CausalProbeShapeCandidateValueScorer,
+    CausalPrefixProbeShapeCandidateValueScorer,
     CausalTempProbeShapeCandidateValueScorer,
     CausalTypeProbeShapeCandidateValueScorer,
     CausalUnfusedProbeShapeCandidateValueScorer,
@@ -580,6 +581,8 @@ class MegatronTrainRayActor(TrainRayActor):
                 scorer = CausalMaskProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_probe":
                 scorer = CausalProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
+            elif backend == "causal_prefix_probe":
+                scorer = CausalPrefixProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_temp_probe":
                 scorer = CausalTempProbeShapeCandidateValueScorer(self.model, self.tokenizer, self.args)
             elif backend == "causal_type_probe":

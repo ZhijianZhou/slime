@@ -88,6 +88,18 @@ class CausalProbeShapeCandidateValueScorer(CandidateValueScorer):
         return score_candidates_with_causal_probe_shape(self.model, rollout_data, descriptors, self.args)
 
 
+class CausalPrefixProbeShapeCandidateValueScorer(CandidateValueScorer):
+    name = "causal_prefix_probe"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_causal_prefix_probe_shape(self.model, rollout_data, descriptors, self.args)
+
+
 class CausalTempProbeShapeCandidateValueScorer(CandidateValueScorer):
     name = "causal_temp_probe"
 
@@ -392,6 +404,43 @@ def build_arbitrary_probe_shape_inputs(
         tokens = sample_tokens[:prefix_length] + [descriptor.candidate_token_id, descriptor.next_token_id]
         probe_tokens.append(tokens)
         read_positions.append(len(tokens) - 2)
+
+    max_length = max((len(tokens) for tokens in probe_tokens), default=0)
+    if pad_to_multiple > 1 and max_length % pad_to_multiple != 0:
+        max_length += pad_to_multiple - (max_length % pad_to_multiple)
+    batch_size = len(probe_tokens)
+    tokens_tensor = torch.full((batch_size, max_length), int(pad_token_id), dtype=torch.long)
+    position_ids = torch.zeros((batch_size, max_length), dtype=torch.long)
+    attention_mask = torch.ones((batch_size, 1, max_length, max_length), dtype=torch.bool)
+
+    flat_read_indices: list[int] = []
+    for batch_index, tokens in enumerate(probe_tokens):
+        seq_len = len(tokens)
+        tokens_tensor[batch_index, :seq_len] = torch.tensor(tokens, dtype=torch.long)
+        position_ids[batch_index, :seq_len] = torch.arange(seq_len, dtype=torch.long)
+        for query_index in range(seq_len):
+            attention_mask[batch_index, 0, query_index, : query_index + 1] = False
+        flat_read_indices.append(batch_index * max_length + read_positions[batch_index])
+
+    return tokens_tensor, position_ids, attention_mask, flat_read_indices
+
+
+def build_prefix_candidate_last_inputs(
+    samples: Sequence[dict],
+    descriptors: Sequence[CandidateDescriptor],
+    pad_token_id: int = 0,
+    pad_to_multiple: int = 1,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[int]]:
+    probe_tokens: list[list[int]] = []
+    read_positions: list[int] = []
+    for descriptor in descriptors:
+        sample = samples[descriptor.sample_index]
+        sample_tokens = [int(token) for token in sample["tokens"]]
+        prompt_length = _sample_prompt_length(sample)
+        prefix_length = prompt_length + descriptor.response_index
+        tokens = sample_tokens[:prefix_length] + [descriptor.candidate_token_id]
+        probe_tokens.append(tokens)
+        read_positions.append(len(tokens) - 1)
 
     max_length = max((len(tokens) for tokens in probe_tokens), default=0)
     if pad_to_multiple > 1 and max_length % pad_to_multiple != 0:
@@ -900,6 +949,30 @@ def score_candidates_with_causal_probe_shape(
     for descriptor in descriptors:
         local_descriptor = replace(descriptor, sample_index=0)
         packed_tokens, _, _, read_indices = build_arbitrary_probe_shape_inputs(
+            [rollout_data[descriptor.sample_index]],
+            [local_descriptor],
+            pad_to_multiple=pad_to_multiple,
+        )
+        loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
+        candidate_values = critic_forward_values_causal(model, packed_tokens, args, loss_mask=loss_mask)
+        values.append(float(candidate_values[read_indices[0]].detach().cpu()))
+    return values
+
+
+def score_candidates_with_causal_prefix_probe_shape(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+) -> list[float]:
+    if not descriptors:
+        return []
+
+    pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    values = []
+    for descriptor in descriptors:
+        local_descriptor = replace(descriptor, sample_index=0)
+        packed_tokens, _, _, read_indices = build_prefix_candidate_last_inputs(
             [rollout_data[descriptor.sample_index]],
             [local_descriptor],
             pad_to_multiple=pad_to_multiple,
