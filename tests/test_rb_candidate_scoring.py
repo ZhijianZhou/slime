@@ -272,6 +272,25 @@ def test_read_hidden_vector_handles_sequence_parallel_local_shards():
     assert metadata["shard_end"] == 6
 
 
+def test_read_hidden_vector_handles_full_sequence_hidden_shards():
+    full_sequence_shard = torch.tensor([[[1.0]], [[2.0]], [[3.0]], [[4.0]], [[5.0]], [[6.0]]])
+
+    vector, metadata = _read_hidden_vector(
+        full_sequence_shard,
+        read_position=5,
+        sequence_length=6,
+        tp_rank=1,
+        tp_size=2,
+    )
+
+    assert vector.tolist() == [6.0]
+    assert metadata["owns_read_position"] is True
+    assert metadata["local_index"] == 5
+    assert metadata["shard_start"] == 0
+    assert metadata["shard_end"] == 6
+    assert metadata["hidden_sharded"] is True
+
+
 def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors():
     class FakeSubmodule:
         def __init__(self, name, offset):

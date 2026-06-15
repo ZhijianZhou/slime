@@ -259,7 +259,11 @@ def _read_hidden_vector(
         local_index = read_position
         shard_start = 0
         shard_end = tensor.size(0)
-        if sequence_length is not None and tp_size > 1 and tensor.size(0) * tp_size >= sequence_length:
+        hidden_sharded = False
+        if sequence_length is not None and tensor.size(0) >= sequence_length:
+            shard_end = int(sequence_length)
+            hidden_sharded = tp_size > 1
+        elif sequence_length is not None and tp_size > 1 and tensor.size(0) * tp_size >= sequence_length:
             shard_start = tp_rank * tensor.size(0)
             shard_end = min(shard_start + tensor.size(0), sequence_length)
             local_index = read_position - shard_start
@@ -271,6 +275,7 @@ def _read_hidden_vector(
                 "shard_start": int(shard_start),
                 "shard_end": int(shard_end),
                 "local_index": int(local_index),
+                "hidden_sharded": bool(hidden_sharded),
             }
         )
         if local_index < 0 or local_index >= tensor.size(0):
