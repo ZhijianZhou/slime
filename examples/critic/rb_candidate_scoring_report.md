@@ -18,3 +18,8 @@
 - `causal_probe` 16-candidate smoke: `speedup=3.39x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
 - `causal_probe` 128-candidate smoke: `speedup=1.04x`, `max_abs_error=0.0001221`, `passes_bf16_gate=true`.
 - Verdict: `causal_probe` is a correct fallback backend; tree-mask remains disabled until arbitrary-mask forward matches the probe oracle within `4e-3`.
+
+## Commit
+
+- Branch: `slime-3.0-cc-ags`
+- Commit: `f7ec97de feat: add rb scoring benchmark fallback`

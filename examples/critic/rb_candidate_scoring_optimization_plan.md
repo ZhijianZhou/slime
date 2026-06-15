@@ -675,7 +675,7 @@ Result 2026-06-13: **FAIL, not committed as a passing optimized scorer.** Three 
 
 The residual is stable and no longer looks like off-by-one or key alignment: `alignment_max_abs_error=0.0`, and the mismatch appears on both sampled and non-sampled candidates. Current blocker: arbitrary-mask/non-packed tree-mask path still differs numerically from the packed causal probe oracle above the required `4e-3` gate. Do not proceed to full benchmark or training integration until this is resolved or the tolerance/backend decision is changed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 Run:
 
@@ -683,6 +683,8 @@ Run:
 git add slime/backends/megatron_utils/rb_candidate_scoring.py slime/backends/megatron_utils/actor.py slime/ray/actor_group.py
 git commit -m "feat: add tree-mask rb candidate scorer"
 ```
+
+Result 2026-06-13: Did not commit tree-mask as a passing scorer because it fails the oracle gate. Committed the benchmark, diagnostics, and valid `causal_probe` fallback instead: `f7ec97de feat: add rb scoring benchmark fallback`.
 
 ---
 
@@ -944,7 +946,7 @@ Append to `examples/critic/rb_candidate_scoring_report.md`:
 
 Result 2026-06-13: Updated this plan with the benchmark evidence and blocker. The standalone route report still records `PATH_A_TREE_MASK`; final PASS report is intentionally not written because the backend has not passed the numerical gate.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 Run:
 
@@ -952,6 +954,8 @@ Run:
 git add examples/critic/rb_scoring_benchmark.py examples/critic/rb_candidate_scoring_report.md
 git commit -m "feat: benchmark optimized rb candidate scoring"
 ```
+
+Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring benchmark fallback`.
 
 ---
 
