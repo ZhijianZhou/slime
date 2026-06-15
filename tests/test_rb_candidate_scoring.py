@@ -291,6 +291,24 @@ def test_read_hidden_vector_handles_full_sequence_hidden_shards():
     assert metadata["hidden_sharded"] is True
 
 
+def test_read_hidden_vector_handles_full_sequence_multihead_shards():
+    full_sequence_heads = torch.arange(24, dtype=torch.float32).reshape(3, 1, 2, 4)
+
+    vector, metadata = _read_hidden_vector(
+        full_sequence_heads,
+        read_position=2,
+        sequence_length=3,
+        tp_rank=1,
+        tp_size=2,
+    )
+
+    assert vector.tolist() == list(range(16, 24))
+    assert metadata["owns_read_position"] is True
+    assert metadata["layout"] == "sequence_batch_hidden"
+    assert metadata["local_index"] == 2
+    assert metadata["hidden_sharded"] is True
+
+
 def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors():
     class FakeSubmodule:
         def __init__(self, name, offset):
@@ -320,6 +338,8 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
             self.input_layernorm = FakeSubmodule("input_layernorm", 1.0)
             self.self_attention = FakeSubmodule("self_attention", 2.0)
             self.self_attention.linear_qkv = FakeSubmodule("linear_qkv", 20.0)
+            self.self_attention.q_layernorm = FakeSubmodule("q_layernorm", 21.0)
+            self.self_attention.k_layernorm = FakeSubmodule("k_layernorm", 22.0)
             self.pre_mlp_layernorm = FakeSubmodule("pre_mlp_layernorm", 3.0)
             self.mlp = FakeSubmodule("mlp", 4.0)
             self.mlp.linear_fc1 = FakeSubmodule("linear_fc1", 40.0)
@@ -337,6 +357,8 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
             hidden_states = self.input_layernorm(hidden_states)
             hidden_states = self.self_attention(hidden_states)
             hidden_states = self.self_attention.linear_qkv(hidden_states)
+            hidden_states = self.self_attention.q_layernorm(hidden_states)
+            hidden_states = self.self_attention.k_layernorm(hidden_states)
             hidden_states = self.pre_mlp_layernorm(hidden_states)
             hidden_states = self.mlp(hidden_states)
             hidden_states = self.mlp.linear_fc1(hidden_states)
@@ -384,7 +406,7 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
     assert len(traces) == 1
     assert traces[0]["tokens"] == [10, 11, 20, 999]
     assert traces[0]["read_index"] == 3
-    assert traces[0]["final_value"] == 2239.0
+    assert traces[0]["final_value"] == 2325.0
     assert traces[0]["layers"] == [
         {
             "name": "layers.0",
@@ -399,7 +421,7 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
                 "tp_rank": 0,
                 "tp_size": 1,
             },
-            "read_vector": [1169.0],
+            "read_vector": [1212.0],
         },
         {
             "name": "layers.1",
@@ -414,13 +436,15 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
                 "tp_rank": 0,
                 "tp_size": 1,
             },
-            "read_vector": [2239.0],
+            "read_vector": [2325.0],
         },
     ]
     assert [item["name"] for item in traces[0]["submodules"]] == [
         "layers.0.input_layernorm",
         "layers.0.self_attention",
         "layers.0.self_attention.linear_qkv",
+        "layers.0.self_attention.q_layernorm",
+        "layers.0.self_attention.k_layernorm",
         "layers.0.pre_mlp_layernorm",
         "layers.0.mlp",
         "layers.0.mlp.linear_fc1",
@@ -428,9 +452,9 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
     assert traces[0]["submodules"][0]["input_read_vector"] == [999.0]
     assert traces[0]["submodules"][0]["output_read_vector"] == [1000.0]
     assert traces[0]["submodules"][0]["read_vector"] == [1000.0]
-    assert traces[0]["submodules"][-1]["input_read_vector"] == [1029.0]
-    assert traces[0]["submodules"][-1]["output_read_vector"] == [1069.0]
-    assert traces[0]["submodules"][-1]["read_vector"] == [1069.0]
+    assert traces[0]["submodules"][-1]["input_read_vector"] == [1072.0]
+    assert traces[0]["submodules"][-1]["output_read_vector"] == [1112.0]
+    assert traces[0]["submodules"][-1]["read_vector"] == [1112.0]
 
 
 def test_score_candidates_with_tree_mask_reads_candidate_values_and_restores_mask_type():

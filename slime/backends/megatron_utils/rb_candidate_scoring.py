@@ -200,6 +200,8 @@ def _module_trace_submodules(layer_entries, detail_layers: set[int]):
         "input_layernorm",
         "self_attention",
         "self_attention.linear_qkv",
+        "self_attention.q_layernorm",
+        "self_attention.k_layernorm",
         "pre_mlp_layernorm",
         "mlp",
         "mlp.linear_fc1",
@@ -282,6 +284,40 @@ def _read_hidden_vector(
             metadata["owns_read_position"] = False
             return None, metadata
         return tensor[local_index, 0, :], metadata
+    if tensor.dim() > 3:
+        if tensor.size(0) == 1:
+            metadata.update({"layout": "batch_sequence_hidden", "sequence_axis": 1, "local_index": int(read_position)})
+            if read_position >= tensor.size(1):
+                metadata["owns_read_position"] = False
+                return None, metadata
+            return tensor[0, read_position, ...].reshape(-1), metadata
+
+        local_index = read_position
+        shard_start = 0
+        shard_end = tensor.size(0)
+        hidden_sharded = False
+        if sequence_length is not None and tensor.size(0) >= sequence_length:
+            shard_end = int(sequence_length)
+            hidden_sharded = tp_size > 1
+        elif sequence_length is not None and tp_size > 1 and tensor.size(0) * tp_size >= sequence_length:
+            shard_start = tp_rank * tensor.size(0)
+            shard_end = min(shard_start + tensor.size(0), sequence_length)
+            local_index = read_position - shard_start
+        metadata.update(
+            {
+                "layout": "sequence_batch_hidden",
+                "sequence_axis": 0,
+                "sequence_length": int(sequence_length) if sequence_length is not None else None,
+                "shard_start": int(shard_start),
+                "shard_end": int(shard_end),
+                "local_index": int(local_index),
+                "hidden_sharded": bool(hidden_sharded),
+            }
+        )
+        if local_index < 0 or local_index >= tensor.size(0):
+            metadata["owns_read_position"] = False
+            return None, metadata
+        return tensor[local_index, 0, ...].reshape(-1), metadata
     if tensor.dim() == 2:
         metadata.update({"layout": "sequence_hidden", "sequence_axis": 0, "local_index": int(read_position)})
         if read_position >= tensor.size(0):

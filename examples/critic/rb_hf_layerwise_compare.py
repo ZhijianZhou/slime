@@ -87,7 +87,7 @@ MEGATRON_TO_HF_SUBMODULE = {
 }
 
 HF_DETAIL_PROJECTIONS = {
-    "self_attn": ["q_proj", "k_proj", "v_proj"],
+    "self_attn": ["q_proj", "k_proj", "v_proj", "q_norm", "k_norm"],
     "mlp": ["gate_proj", "up_proj"],
 }
 
@@ -328,6 +328,17 @@ def pack_hf_fc1_to_megatron_local(
     raise ValueError(f"unknown fc1 layout: {layout}")
 
 
+def pack_hf_head_norm_to_megatron_local(
+    norm_output: torch.Tensor,
+    *,
+    read_index: int,
+    tp_rank: int,
+    tp_size: int,
+) -> torch.Tensor:
+    heads = norm_output[0, int(read_index), ...]
+    return heads.chunk(int(tp_size), dim=0)[int(tp_rank)].reshape(-1)
+
+
 def compare_hf_fused_submodule_outputs(
     traces: list[dict[str, Any]],
     submodule_outputs: dict[str, dict[str, torch.Tensor]],
@@ -399,6 +410,26 @@ def compare_hf_fused_submodule_outputs(
                             **tensor_error(submodule["output_read_vector"], packed),
                         }
                     )
+            elif name.endswith(".self_attention.q_layernorm") or name.endswith(".self_attention.k_layernorm"):
+                norm_name = "q_norm" if name.endswith(".q_layernorm") else "k_norm"
+                norm_output = submodule_outputs[f"model.layers.{layer_index}.self_attn.{norm_name}"]["output"]
+                packed = pack_hf_head_norm_to_megatron_local(
+                    norm_output,
+                    read_index=read_index,
+                    tp_rank=tp_rank,
+                    tp_size=tp_size,
+                )
+                rows.append(
+                    {
+                        "megatron_name": name,
+                        "layout": "tp_head_shard",
+                        "tp_rank": tp_rank,
+                        "tp_size": tp_size,
+                        "megatron_shape": submodule.get("output_shape"),
+                        "hf_packed_shape": list(packed.shape),
+                        **tensor_error(submodule["output_read_vector"], packed),
+                    }
+                )
     return rows
 
 
