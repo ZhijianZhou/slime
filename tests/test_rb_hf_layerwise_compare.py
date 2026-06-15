@@ -2,8 +2,11 @@ import torch
 
 from examples.critic.rb_hf_layerwise_compare import (
     compare_hf_layer_outputs,
+    compare_hf_fused_submodule_outputs,
     compare_hf_submodule_outputs,
     manual_rmsnorm_vector,
+    pack_hf_fc1_to_megatron_local,
+    pack_hf_qkv_to_megatron_local,
     select_megatron_owner_trace,
     summarize_layer_errors,
 )
@@ -133,3 +136,78 @@ def test_manual_rmsnorm_vector_matches_qwen3_formula():
 
     expected_scale = (12.5 + 1e-6) ** -0.5
     assert torch.allclose(output, torch.tensor([3.0 * expected_scale, 8.0 * expected_scale]))
+
+
+def test_pack_hf_qkv_to_megatron_local_uses_grouped_qkv_order():
+    q = torch.arange(1, 1 + 8, dtype=torch.float32).reshape(1, 1, 8)
+    k = torch.arange(101, 105, dtype=torch.float32).reshape(1, 1, 4)
+    v = torch.arange(201, 205, dtype=torch.float32).reshape(1, 1, 4)
+
+    packed = pack_hf_qkv_to_megatron_local(
+        q,
+        k,
+        v,
+        read_index=0,
+        num_attention_heads=4,
+        num_query_groups=2,
+        head_dim=2,
+        tp_rank=1,
+        tp_size=2,
+    )
+
+    assert packed.tolist() == [5.0, 6.0, 7.0, 8.0, 103.0, 104.0, 203.0, 204.0]
+
+
+def test_pack_hf_fc1_to_megatron_local_supports_candidate_layouts():
+    gate = torch.arange(1, 9, dtype=torch.float32).reshape(1, 1, 8)
+    up = torch.arange(101, 109, dtype=torch.float32).reshape(1, 1, 8)
+
+    sharded = pack_hf_fc1_to_megatron_local(gate, up, read_index=0, tp_rank=1, tp_size=2, layout="gate_up_sharded")
+    contiguous = pack_hf_fc1_to_megatron_local(gate, up, read_index=0, tp_rank=1, tp_size=2, layout="contiguous_global")
+
+    assert sharded.tolist() == [5.0, 6.0, 7.0, 8.0, 105.0, 106.0, 107.0, 108.0]
+    assert contiguous.tolist() == [101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0]
+
+
+def test_compare_hf_fused_submodule_outputs_reports_qkv_and_fc1_rows():
+    traces = [
+        {
+            "read_index": 0,
+            "rank": {"tp_rank": 1},
+            "submodules": [
+                {
+                    "name": "decoder.layers.0.self_attention.linear_qkv",
+                    "output_shape": [1, 1, 8],
+                    "output_read_vector": [5.0, 6.0, 7.0, 8.0, 103.0, 104.0, 203.0, 204.0],
+                    "output_read_metadata": {"tp_rank": 1, "tp_size": 2, "owns_read_position": True},
+                },
+                {
+                    "name": "decoder.layers.0.mlp.linear_fc1",
+                    "output_shape": [1, 1, 8],
+                    "output_read_vector": [5.0, 6.0, 7.0, 8.0, 105.0, 106.0, 107.0, 108.0],
+                    "output_read_metadata": {"tp_rank": 1, "tp_size": 2, "owns_read_position": True},
+                },
+            ],
+        }
+    ]
+    submodule_outputs = {
+        "model.layers.0.self_attn.q_proj": {"output": torch.arange(1, 9, dtype=torch.float32).reshape(1, 1, 8)},
+        "model.layers.0.self_attn.k_proj": {"output": torch.arange(101, 105, dtype=torch.float32).reshape(1, 1, 4)},
+        "model.layers.0.self_attn.v_proj": {"output": torch.arange(201, 205, dtype=torch.float32).reshape(1, 1, 4)},
+        "model.layers.0.mlp.gate_proj": {"output": torch.arange(1, 9, dtype=torch.float32).reshape(1, 1, 8)},
+        "model.layers.0.mlp.up_proj": {"output": torch.arange(101, 109, dtype=torch.float32).reshape(1, 1, 8)},
+    }
+
+    rows = compare_hf_fused_submodule_outputs(
+        traces,
+        submodule_outputs,
+        num_attention_heads=4,
+        num_query_groups=2,
+        head_dim=2,
+    )
+
+    assert rows[0]["megatron_name"] == "decoder.layers.0.self_attention.linear_qkv"
+    assert rows[0]["max_abs_error"] == 0.0
+    assert rows[1]["layout"] == "gate_up_sharded"
+    assert rows[1]["max_abs_error"] == 0.0
+    assert rows[2]["layout"] == "contiguous_global"

@@ -86,6 +86,11 @@ MEGATRON_TO_HF_SUBMODULE = {
     "mlp": "mlp",
 }
 
+HF_DETAIL_PROJECTIONS = {
+    "self_attn": ["q_proj", "k_proj", "v_proj"],
+    "mlp": ["gate_proj", "up_proj"],
+}
+
 
 def capture_hf_layer_outputs(
     model,
@@ -134,6 +139,15 @@ def capture_hf_layer_outputs(
                 if submodule is not None:
                     name = f"model.layers.{layer_index}.{hf_submodule_name}"
                     handles.append(submodule.register_forward_hook(make_named_hook(name), with_kwargs=True))
+            for parent_name, child_names in HF_DETAIL_PROJECTIONS.items():
+                parent = getattr(layer, parent_name, None)
+                if parent is None:
+                    continue
+                for child_name in child_names:
+                    child = getattr(parent, child_name, None)
+                    if child is not None:
+                        name = f"model.layers.{layer_index}.{parent_name}.{child_name}"
+                        handles.append(child.register_forward_hook(make_named_hook(name), with_kwargs=True))
 
     try:
         with torch.no_grad():
@@ -153,6 +167,14 @@ def megatron_to_hf_submodule_name(megatron_name: str) -> str:
     megatron_submodule = parts[-1]
     hf_submodule = MEGATRON_TO_HF_SUBMODULE[megatron_submodule]
     return f"model.layers.{layer_index}.{hf_submodule}"
+
+
+def _megatron_layer_index(megatron_name: str) -> int:
+    parts = megatron_name.split(".")
+    try:
+        return int(parts[parts.index("layers") + 1])
+    except (ValueError, IndexError) as exc:
+        raise ValueError(f"unexpected Megatron module name: {megatron_name}") from exc
 
 
 def compare_hf_layer_outputs(owner_trace: dict[str, Any], layer_outputs: dict[int, torch.Tensor]) -> list[dict[str, Any]]:
@@ -191,6 +213,8 @@ def compare_hf_submodule_outputs(
     for submodule in owner_trace.get("submodules", []):
         read_vector = submodule.get("read_vector")
         if read_vector is None:
+            continue
+        if str(submodule["name"]).split(".")[-1] not in MEGATRON_TO_HF_SUBMODULE:
             continue
         hf_name = megatron_to_hf_submodule_name(str(submodule["name"]))
         hf_tensors = submodule_outputs[hf_name]
@@ -249,6 +273,135 @@ def compare_hf_submodule_outputs(
     return rows
 
 
+def pack_hf_qkv_to_megatron_local(
+    q_proj: torch.Tensor,
+    k_proj: torch.Tensor,
+    v_proj: torch.Tensor,
+    *,
+    read_index: int,
+    num_attention_heads: int,
+    num_query_groups: int,
+    head_dim: int,
+    tp_rank: int,
+    tp_size: int,
+) -> torch.Tensor:
+    q_per_group = int(num_attention_heads) // int(num_query_groups)
+    groups_per_tp = int(num_query_groups) // int(tp_size)
+    group_start = int(tp_rank) * groups_per_tp
+    group_end = group_start + groups_per_tp
+
+    q_heads = _read_hf_vector(q_proj, read_index).reshape(int(num_attention_heads), int(head_dim))
+    k_heads = _read_hf_vector(k_proj, read_index).reshape(int(num_query_groups), int(head_dim))
+    v_heads = _read_hf_vector(v_proj, read_index).reshape(int(num_query_groups), int(head_dim))
+
+    packed_groups = []
+    for group_index in range(group_start, group_end):
+        q_start = group_index * q_per_group
+        q_end = q_start + q_per_group
+        packed_groups.extend(
+            [
+                q_heads[q_start:q_end].reshape(-1),
+                k_heads[group_index].reshape(-1),
+                v_heads[group_index].reshape(-1),
+            ]
+        )
+    return torch.cat(packed_groups, dim=0)
+
+
+def pack_hf_fc1_to_megatron_local(
+    gate_proj: torch.Tensor,
+    up_proj: torch.Tensor,
+    *,
+    read_index: int,
+    tp_rank: int,
+    tp_size: int,
+    layout: str,
+) -> torch.Tensor:
+    gate = _read_hf_vector(gate_proj, read_index)
+    up = _read_hf_vector(up_proj, read_index)
+    if layout == "gate_up_sharded":
+        gate_shard = gate.chunk(int(tp_size), dim=0)[int(tp_rank)]
+        up_shard = up.chunk(int(tp_size), dim=0)[int(tp_rank)]
+        return torch.cat([gate_shard, up_shard], dim=0)
+    if layout == "contiguous_global":
+        return torch.cat([gate, up], dim=0).chunk(int(tp_size), dim=0)[int(tp_rank)]
+    raise ValueError(f"unknown fc1 layout: {layout}")
+
+
+def compare_hf_fused_submodule_outputs(
+    traces: list[dict[str, Any]],
+    submodule_outputs: dict[str, dict[str, torch.Tensor]],
+    *,
+    num_attention_heads: int,
+    num_query_groups: int,
+    head_dim: int,
+) -> list[dict[str, Any]]:
+    rows = []
+    for trace in traces:
+        read_index = int(trace["read_index"])
+        trace_rank = trace.get("rank", {})
+        for submodule in trace.get("submodules", []):
+            metadata = submodule.get("output_read_metadata", {})
+            if not metadata.get("owns_read_position") or submodule.get("output_read_vector") is None:
+                continue
+            name = str(submodule["name"])
+            layer_index = _megatron_layer_index(name)
+            tp_rank = int(metadata.get("tp_rank", trace_rank.get("tp_rank", 0)))
+            tp_size = int(metadata.get("tp_size", 1))
+
+            if name.endswith(".self_attention.linear_qkv"):
+                hf_qkv = {
+                    proj: submodule_outputs[f"model.layers.{layer_index}.self_attn.{proj}"]["output"]
+                    for proj in ["q_proj", "k_proj", "v_proj"]
+                }
+                packed = pack_hf_qkv_to_megatron_local(
+                    hf_qkv["q_proj"],
+                    hf_qkv["k_proj"],
+                    hf_qkv["v_proj"],
+                    read_index=read_index,
+                    num_attention_heads=num_attention_heads,
+                    num_query_groups=num_query_groups,
+                    head_dim=head_dim,
+                    tp_rank=tp_rank,
+                    tp_size=tp_size,
+                )
+                rows.append(
+                    {
+                        "megatron_name": name,
+                        "layout": "grouped_qkv",
+                        "tp_rank": tp_rank,
+                        "tp_size": tp_size,
+                        "megatron_shape": submodule.get("output_shape"),
+                        "hf_packed_shape": list(packed.shape),
+                        **tensor_error(submodule["output_read_vector"], packed),
+                    }
+                )
+            elif name.endswith(".mlp.linear_fc1"):
+                gate = submodule_outputs[f"model.layers.{layer_index}.mlp.gate_proj"]["output"]
+                up = submodule_outputs[f"model.layers.{layer_index}.mlp.up_proj"]["output"]
+                for layout in ["gate_up_sharded", "contiguous_global"]:
+                    packed = pack_hf_fc1_to_megatron_local(
+                        gate,
+                        up,
+                        read_index=read_index,
+                        tp_rank=tp_rank,
+                        tp_size=tp_size,
+                        layout=layout,
+                    )
+                    rows.append(
+                        {
+                            "megatron_name": name,
+                            "layout": layout,
+                            "tp_rank": tp_rank,
+                            "tp_size": tp_size,
+                            "megatron_shape": submodule.get("output_shape"),
+                            "hf_packed_shape": list(packed.shape),
+                            **tensor_error(submodule["output_read_vector"], packed),
+                        }
+                    )
+    return rows
+
+
 def summarize_layer_errors(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if not rows:
         return {"num_layers": 0, "max_layer_abs_error": None, "mean_layer_abs_error": None, "first_layer": None}
@@ -299,6 +452,17 @@ def main() -> None:
 
     layer_rows = compare_hf_layer_outputs(owner_trace, layer_outputs)
     submodule_rows = compare_hf_submodule_outputs(owner_trace, submodule_outputs)
+    config = model.config
+    num_attention_heads = int(config.num_attention_heads)
+    num_query_groups = int(getattr(config, "num_key_value_heads", num_attention_heads))
+    head_dim = int(getattr(config, "head_dim", config.hidden_size // num_attention_heads))
+    fused_rows = compare_hf_fused_submodule_outputs(
+        traces,
+        submodule_outputs,
+        num_attention_heads=num_attention_heads,
+        num_query_groups=num_query_groups,
+        head_dim=head_dim,
+    )
     hf_value = float(outputs.logits.reshape(-1)[0].detach().float().cpu())
     megatron_value = float(owner_trace["final_value"])
     summary = {
@@ -316,6 +480,7 @@ def main() -> None:
         "hf_final_value": hf_value,
         "final_abs_error": abs(megatron_value - hf_value),
         "submodule_summary": summarize_layer_errors(submodule_rows),
+        "fused_summary": summarize_layer_errors(fused_rows),
     }
 
     with (output_dir / "rb_hf_layerwise_compare_layers.jsonl").open("w", encoding="utf-8") as handle:
@@ -323,6 +488,9 @@ def main() -> None:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     with (output_dir / "rb_hf_layerwise_compare_submodules.jsonl").open("w", encoding="utf-8") as handle:
         for row in submodule_rows:
+            handle.write(json.dumps(row, sort_keys=True) + "\n")
+    with (output_dir / "rb_hf_layerwise_compare_fused.jsonl").open("w", encoding="utf-8") as handle:
+        for row in fused_rows:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     (output_dir / "rb_hf_layerwise_compare_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n",
