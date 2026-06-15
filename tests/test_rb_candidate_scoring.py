@@ -300,8 +300,10 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
             self._hooks = []
             self.input_layernorm = FakeSubmodule("input_layernorm", 1.0)
             self.self_attention = FakeSubmodule("self_attention", 2.0)
+            self.self_attention.linear_qkv = FakeSubmodule("linear_qkv", 20.0)
             self.pre_mlp_layernorm = FakeSubmodule("pre_mlp_layernorm", 3.0)
             self.mlp = FakeSubmodule("mlp", 4.0)
+            self.mlp.linear_fc1 = FakeSubmodule("linear_fc1", 40.0)
 
         def register_forward_hook(self, hook):
             self._hooks.append(hook)
@@ -315,8 +317,10 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
         def __call__(self, hidden_states):
             hidden_states = self.input_layernorm(hidden_states)
             hidden_states = self.self_attention(hidden_states)
+            hidden_states = self.self_attention.linear_qkv(hidden_states)
             hidden_states = self.pre_mlp_layernorm(hidden_states)
             hidden_states = self.mlp(hidden_states)
+            hidden_states = self.mlp.linear_fc1(hidden_states)
             output = hidden_states + self.offset
             for hook in list(self._hooks):
                 hook(self, (hidden_states,), output)
@@ -361,10 +365,11 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
     assert len(traces) == 1
     assert traces[0]["tokens"] == [10, 11, 20, 999]
     assert traces[0]["read_index"] == 3
-    assert traces[0]["final_value"] == 2119.0
+    assert traces[0]["final_value"] == 2239.0
     assert traces[0]["layers"] == [
         {
             "name": "layers.0",
+            "module_class": f"{FakeLayer.__module__}.test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors.<locals>.FakeLayer",
             "shape": [1, 4, 1],
             "read_metadata": {
                 "layout": "batch_sequence_hidden",
@@ -375,10 +380,11 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
                 "tp_rank": 0,
                 "tp_size": 1,
             },
-            "read_vector": [1109.0],
+            "read_vector": [1169.0],
         },
         {
             "name": "layers.1",
+            "module_class": f"{FakeLayer.__module__}.test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors.<locals>.FakeLayer",
             "shape": [1, 4, 1],
             "read_metadata": {
                 "layout": "batch_sequence_hidden",
@@ -389,21 +395,23 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
                 "tp_rank": 0,
                 "tp_size": 1,
             },
-            "read_vector": [2119.0],
+            "read_vector": [2239.0],
         },
     ]
     assert [item["name"] for item in traces[0]["submodules"]] == [
         "layers.0.input_layernorm",
         "layers.0.self_attention",
+        "layers.0.self_attention.linear_qkv",
         "layers.0.pre_mlp_layernorm",
         "layers.0.mlp",
+        "layers.0.mlp.linear_fc1",
     ]
     assert traces[0]["submodules"][0]["input_read_vector"] == [999.0]
     assert traces[0]["submodules"][0]["output_read_vector"] == [1000.0]
     assert traces[0]["submodules"][0]["read_vector"] == [1000.0]
-    assert traces[0]["submodules"][-1]["input_read_vector"] == [1005.0]
-    assert traces[0]["submodules"][-1]["output_read_vector"] == [1009.0]
-    assert traces[0]["submodules"][-1]["read_vector"] == [1009.0]
+    assert traces[0]["submodules"][-1]["input_read_vector"] == [1029.0]
+    assert traces[0]["submodules"][-1]["output_read_vector"] == [1069.0]
+    assert traces[0]["submodules"][-1]["read_vector"] == [1069.0]
 
 
 def test_score_candidates_with_tree_mask_reads_candidate_values_and_restores_mask_type():

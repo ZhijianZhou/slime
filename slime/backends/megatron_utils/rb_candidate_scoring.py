@@ -186,8 +186,24 @@ def _module_trace_layers(model_chunk):
     return []
 
 
+def _get_nested_attr(module, path: str):
+    value = module
+    for part in path.split("."):
+        value = getattr(value, part, None)
+        if value is None:
+            return None
+    return value
+
+
 def _module_trace_submodules(layer_entries, detail_layers: set[int]):
-    submodule_names = ["input_layernorm", "self_attention", "pre_mlp_layernorm", "mlp"]
+    submodule_names = [
+        "input_layernorm",
+        "self_attention",
+        "self_attention.linear_qkv",
+        "pre_mlp_layernorm",
+        "mlp",
+        "mlp.linear_fc1",
+    ]
     entries = []
     for layer_name, layer in layer_entries:
         try:
@@ -197,7 +213,7 @@ def _module_trace_submodules(layer_entries, detail_layers: set[int]):
         if layer_index not in detail_layers:
             continue
         for submodule_name in submodule_names:
-            submodule = getattr(layer, submodule_name, None)
+            submodule = _get_nested_attr(layer, submodule_name)
             if submodule is not None:
                 entries.append((f"{layer_name}.{submodule_name}", submodule))
     return entries
@@ -339,6 +355,7 @@ def trace_candidates_with_causal_prefix_probe_shape(
                 output_shape, output_metadata, output_vector = read_tensor(output_tensor)
                 row = {
                     "name": name,
+                    "module_class": f"{_module.__class__.__module__}.{_module.__class__.__qualname__}",
                     "shape": output_shape,
                     "read_metadata": output_metadata,
                     "read_vector": output_vector,
