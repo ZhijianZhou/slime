@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build and verify Plan B': an inference-service RB candidate-value scorer that is numerically equivalent to the existing k-variance probe oracle and gets its speedup from prefix sharing / RadixAttention.
+**Goal:** Build and verify Plan B': an inference-service RB candidate-value scorer whose optimized served path is numerically equivalent to a served naive `/v1/score` baseline, and whose speedup comes from grouped top-m scoring plus prefix-cache/RadixAttention reuse.
 
-**Architecture:** Keep `examples/critic/k_variance_probe.py` as the correctness oracle. Treat RB candidate scoring as a no-grad inference workload, served by a critic value/reward model with LAST pooling; offline scoring uses a fixed critic checkpoint and rollout dumps, while live training later only adds critic-to-scorer weight synchronization. Plan A tree-mask remains as a disabled/fallback path because it is not oracle-equivalent in the current TE backend.
+**Architecture:** Treat RB candidate scoring as a no-grad inference workload, served by a critic value/reward model with LAST pooling; offline scoring uses a fixed critic checkpoint and rollout dumps, while live training later only adds critic-to-scorer weight synchronization. Plan A tree-mask remains as a disabled/fallback path because it is not oracle-equivalent in the current TE backend. The Megatron k-variance probe remains useful for algorithmic diagnostics, but it is no longer the Plan B' engineering gate because Megatron-TE-vs-SGLang/HF differences appear to be lower-level backend/kernel numerics.
 
 **Tech Stack:** slime, SGLang scoring service, Qwen3 reward/value model, Megatron-to-HF/SGLang checkpoint conversion, PyTorch, Ray/Megatron probe oracle, pytest.
 
@@ -14,10 +14,10 @@
 
 This plan intentionally does **not** implement RB advantage injection or long training. The current mainline decision this phase must answer is:
 
-1. Can a served critic scorer reproduce the probe value `V_theta(s_t oplus k)` within tolerance on the same fixed `(trajectory, response_position, candidate_token)` set?
-2. Can the scorer batch candidates so prefix sharing makes candidate scoring materially faster than naive per-candidate probe forward?
+1. Can an optimized served critic scorer reproduce a naive served `/v1/score` RB-value baseline within tolerance on the same fixed `(trajectory, response_position, candidate_token)` set?
+2. Can the scorer batch candidates so grouped top-m scoring and prefix sharing make candidate scoring materially faster than naive per-candidate served scoring?
 
-The existing probe is the oracle. If served scoring does not match the probe, Plan B' stops at Phase 2 parity and the served backend remains disabled.
+The served naive baseline is the engineering oracle for Plan B'. Megatron-vs-SGLang parity failures are recorded below as cross-backend diagnostics, but they are not a blocker for continuing the SGLang-native cache/grouping path unless a future human decision reopens Megatron-equivalent training integration as the gate.
 
 ## Current Mainline: Plan B' Inference Scoring Service
 
@@ -41,7 +41,7 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 - D2 live injection later: replace only the centering baseline in selected high-entropy positions; bootstrap remains original `V_theta`; non-selected positions are unchanged.
 - `pi(k)` comes directly from stored `rollout_topm_logprobs`.
 - Entropy subsampling uses fixed per-trajectory N to avoid rank-count divergence in live training.
-- Phase 2 parity is a hard gate: if served values differ from the probe by more than tolerance, do not enter Phase 3.
+- Phase 2 parity is now the SGLang-native hard gate: deterministic served naive `/v1/score` and deterministic grouped/cache `/v1/score` must match for candidate values and assembled `V_RB`. Megatron probe parity is a historical cross-backend diagnostic, not the current Plan B' blocker.
 
 ### Plan B' To-Do
 
@@ -56,13 +56,13 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Sampled-token consistency: checked `6335935` response positions. The sampled token appeared in the stored top-10 at `6331826` positions (`hit_rate=0.9993515`). On all hits, `rollout_topm_logprobs[t][rank(y_t)]` matched `rollout_log_probs[t]` exactly (`max_abs_diff=0.0`, no diff examples). There were `4109` misses where the sampled token was outside top-10; these are tail-sample positions and do not block B' because the sampled token logprob is still retained separately in `rollout_log_probs`.
 
-- [ ] **B' Phase 2: Build served-critic parity gate.**
+- [x] **B' Phase 2: Build served-critic parity gate.**
   - Identify the existing Megatron-to-HF/SGLang checkpoint conversion path for Qwen3-4B critic and document the command.
   - Confirm value head mapping from Megatron critic to SGLang/HF reward model, especially `LinearForLastLayer(1)` / reward head naming.
-  - Start an SGLang scorer using `Qwen3ForRewardModel` / reward model LAST pooling.
+  - Start an SGLang scorer using the single-linear Qwen3 classification/value scorer with LAST pooling.
   - Score the same fixed descriptors used by `rb_scoring_benchmark.py` as `[prefix_t,k]` through `/v1/score`.
-  - Compare served values against `examples/critic/k_variance_probe.py` oracle and record `max_abs_error`, `p99_abs_error`, `mean_abs_error`, dtype/backend details, and verdict.
-  - Gate: if `max_abs_error > 1e-2`, stop and debug head mapping / pooling / dtype / position handling before any Phase 3 work.
+  - Compare deterministic optimized served values against deterministic naive served `/v1/score` values and record `max_abs_error`, `p99_abs_error`, `mean_abs_error`, dtype/backend details, and verdict.
+  - Gate: if deterministic SGLang-native candidate/RB values differ above tolerance, stop and debug request shape, batching, cache mode, dtype, or deterministic serving before Phase 3/live work. Megatron probe parity is diagnostic only for the current Plan B' mainline.
 
   Investigation 2026-06-15: existing Megatron->HF conversion entrypoints are `tools/convert_torch_dist_to_hf.py` (raw/direct mapping through `slime.backends.megatron_utils.megatron_to_hf`) and `tools/convert_torch_dist_to_hf_bridge.py` (Megatron Bridge export). The trained critic checkpoint is `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/critic_ckpt`, latest iteration `29`, with args `hf_checkpoint=/mnt/fsx-c/youtu-agent/zhijianzhou/Model/Qwen/Qwen3-4B`, `tensor_model_parallel_size=2`, `pipeline_model_parallel_size=1`, `context_parallel_size=1`, `megatron_to_hf_mode=raw`, `use_critic=True`.
 
@@ -170,21 +170,27 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Manual Q/K RMSNorm diagnostic 2026-06-15: added `unpack_megatron_qkv_local`, `manual_rmsnorm_heads_flat`, and `compare_manual_qk_norm_outputs` so the HF comparison can compute q/k RMSNorm directly from the Megatron `linear_qkv` output shard, using the exported HF `q_norm/k_norm` weights and eps. TDD evidence: tests for unpacking Megatron grouped qkv, per-head RMSNorm, manual q/k norm rows, and optional bf16 output mode first failed on missing helper/argument, then passed (`Docker python3 -m pytest tests/test_rb_hf_layerwise_compare.py -q`: `12 passed in 3.60s`; host `py_compile` passed). Runtime output dir: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_hf_layerwise_compare/iter29_trace1_qk_layernorm_manual_modes_bf16`; new file `rb_hf_layerwise_compare_manual_qk_norm.jsonl` contains fp32 and bf16 manual modes. Results from Megatron qkv input -> manual RMSNorm vs Megatron q/k layernorm: q_norm tp0 `fp32 max=0.01541 mean=0.001269`, `bf16 max=0.03125 mean=0.001306`; q_norm tp1 `fp32 max=0.02747 mean=0.001440`, `bf16 max=0.0625 mean=0.001386`; k_norm tp0 `fp32 max=0.42368 mean=0.003111`, `bf16 max=0.125 mean=0.001276`; k_norm tp1 `fp32 max=0.32274 mean=0.002772`, `bf16 max=0.5 mean=0.002368`. Interpretation: a simple HF-style fp32 RMSNorm or bf16-output RMSNorm over the already-matching Megatron qkv shard does **not** exactly reproduce Megatron TE `q_layernorm/k_layernorm`, especially for k_norm outliers. This points to TE RMSNorm implementation/precision or a subtler q/k head layout/normalization convention, not SGLang request layout, value head mapping, or qkv/fc1 checkpoint conversion. Phase 2 remains blocked; served scoring stays disabled until this boundary is explained or a deliberate tolerance decision is made. Cleanup found no live HF compare, trace, Ray, SGLang scorer, `gpu_guard`, or app processes, and no GPU compute apps.
 
+  Plan B' gate revision 2026-06-15: per human decision, stop treating Megatron-vs-SGLang/HF parity as the engineering blocker for Plan B'. The cross-backend gap is likely caused by TE/HF/SGLang backend/kernel numeric differences, and the relevant production optimization question is whether SGLang's optimized served path matches a SGLang naive served baseline. The Megatron q/k norm diagnostics above are retained as evidence, but no further Megatron-vs-SGLang q/k norm debugging is required for the current Plan B' path.
+
+  Current SGLang-native parity result 2026-06-15: deterministic SGLang mode is the accepted Phase 2 gate. On fixed descriptor set `32` positions / `128` candidates, output dir `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`, deterministic naive served `/v1/score` and deterministic grouped/cache served `/v1/score` match exactly: `single_item_candidate_compare max_abs_error=0.0 p99_abs_error=0.0 mean_abs_error=0.0 passes_gate=true`; `single_item_rb_compare max_abs_error=0.0 mean_abs_error=0.0 passes_gate=true`; `cache_candidate_compare max_abs_error=0.0 p99_abs_error=0.0 mean_abs_error=0.0 passes_gate=true`; `cache_rb_compare max_abs_error=0.0 mean_abs_error=0.0 passes_gate=true`. Phase 2 is therefore PASS under the revised SGLang-native oracle.
+
   Reproduction command:
 
   ```bash
   # terminal 1: scorer
-  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && CUDA_VISIBLE_DEVICES=7 python3 -m sglang.launch_server --model-path /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/critic_hf_scorer_iter29 --host 0.0.0.0 --port 30123 --dtype bfloat16 --context-length 8192 --mem-fraction-static 0.26 --max-running-requests 16 --trust-remote-code --skip-server-warmup'
+  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && CUDA_VISIBLE_DEVICES=7 python3 -m sglang.launch_server --model-path /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/critic_hf_scorer_iter29 --host 0.0.0.0 --port 30123 --dtype bfloat16 --context-length 8192 --mem-fraction-static 0.26 --max-running-requests 16 --trust-remote-code --skip-server-warmup --enable-deterministic-inference'
 
   # terminal 2: SGLang-native naive vs grouped baseline
-  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && PYTHONPATH=. python3 examples/critic/rb_sglang_cache_baseline.py --endpoint http://127.0.0.1:30123 --rollout-dump /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rollout_dumps/rollout_0.pt --benchmark-summary /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_summary.json --benchmark-values /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_values.jsonl --output-dir /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128 --atol 0.001'
+  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && PYTHONPATH=. python3 examples/critic/rb_sglang_cache_baseline.py --endpoint http://127.0.0.1:30123 --rollout-dump /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rollout_dumps/rollout_0.pt --benchmark-summary /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_summary.json --benchmark-values /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_values.jsonl --output-dir /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic --atol 0.001'
   ```
 
-- [ ] **B' Phase 3: Validate inference batching and prefix sharing.**
+- [x] **B' Phase 3: Validate inference batching and prefix sharing.**
   - Batch candidates by trajectory / GRPO group so nested prefixes are submitted compactly while KV is hot.
   - Record throughput, latency, candidate count, and any available prefix-cache / KV-hit signal.
   - Assemble `V_RB` from served candidate values and compare against offline probe-derived `V_RB` on the same descriptors.
   - Gate: if parity fails, disable served backend; if speedup is absent, tune batching/KV budget before live work.
+
+  Result 2026-06-15: PASS for the SGLang-native deterministic baseline on fixed descriptor set `32` positions / `128` candidates. The naive served path used `128` per-candidate `/v1/score` requests and took `58.5609s`; the optimized grouped/cache path used `32` grouped top-m `/v1/score` requests and took `8.4342s`, giving end-to-end `single_item_speedup=6.9433x` and `request_reduction=4.0x`. Isolating cache reuse with identical grouped request shape, `grouped_flush_seconds=9.2132`, `grouped_cache_seconds=8.4342`, so cache-only speedup is `1.0924x`. Candidate values and assembled RB values are exactly equal between deterministic naive, grouped flush, and grouped cache paths (`max_abs_error=0.0` for candidate and RB comparisons). Interpretation: in deterministic SGLang mode, Plan B' has a numerically exact served baseline and a material served-path speedup; most of the current win is grouped top-m scoring, with a smaller additional Radix/cache reuse gain on this descriptor set.
 
 - [ ] **B' Phase 4: Offline usage only.**
   - Produce an offline RB value / advantage-scale analysis for the fixed rollout data if requested.
