@@ -47,8 +47,13 @@ def _collect_trace_outputs(worker_outputs):
                 ]
             }
         )
-        if output.get("tp_rank") == 0:
-            traces.extend(output.get("candidate_traces", []))
+        for trace in output.get("candidate_traces", []):
+            trace["rank"] = {
+                "dp_rank": output.get("dp_rank"),
+                "tp_rank": output.get("tp_rank"),
+                "pp_rank": output.get("pp_rank"),
+            }
+            traces.append(trace)
     return traces, rank_summaries
 
 

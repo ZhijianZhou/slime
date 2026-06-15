@@ -194,17 +194,64 @@ def _hook_output_tensor(output):
     return output if hasattr(output, "detach") else None
 
 
-def _read_hidden_vector(tensor: torch.Tensor, read_position: int) -> torch.Tensor:
+def _read_hidden_vector(
+    tensor: torch.Tensor,
+    read_position: int,
+    *,
+    sequence_length: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+) -> tuple[torch.Tensor | None, dict]:
     tensor = tensor.detach()
+    metadata = {
+        "read_position": int(read_position),
+        "tp_rank": int(tp_rank),
+        "tp_size": int(tp_size),
+        "owns_read_position": True,
+    }
     if tensor.dim() == 3:
         if tensor.size(0) == 1:
-            return tensor[0, read_position, :]
-        return tensor[read_position, 0, :]
+            metadata.update({"layout": "batch_sequence_hidden", "sequence_axis": 1, "local_index": int(read_position)})
+            if read_position >= tensor.size(1):
+                metadata["owns_read_position"] = False
+                return None, metadata
+            return tensor[0, read_position, :], metadata
+
+        local_index = read_position
+        shard_start = 0
+        shard_end = tensor.size(0)
+        if sequence_length is not None and tp_size > 1 and tensor.size(0) * tp_size >= sequence_length:
+            shard_start = tp_rank * tensor.size(0)
+            shard_end = min(shard_start + tensor.size(0), sequence_length)
+            local_index = read_position - shard_start
+        metadata.update(
+            {
+                "layout": "sequence_batch_hidden",
+                "sequence_axis": 0,
+                "sequence_length": int(sequence_length) if sequence_length is not None else None,
+                "shard_start": int(shard_start),
+                "shard_end": int(shard_end),
+                "local_index": int(local_index),
+            }
+        )
+        if local_index < 0 or local_index >= tensor.size(0):
+            metadata["owns_read_position"] = False
+            return None, metadata
+        return tensor[local_index, 0, :], metadata
     if tensor.dim() == 2:
-        return tensor[read_position, :]
+        metadata.update({"layout": "sequence_hidden", "sequence_axis": 0, "local_index": int(read_position)})
+        if read_position >= tensor.size(0):
+            metadata["owns_read_position"] = False
+            return None, metadata
+        return tensor[read_position, :], metadata
     if tensor.dim() == 1:
-        return tensor[read_position].reshape(1)
-    return tensor.reshape(-1)
+        metadata.update({"layout": "sequence", "sequence_axis": 0, "local_index": int(read_position)})
+        if read_position >= tensor.size(0):
+            metadata["owns_read_position"] = False
+            return None, metadata
+        return tensor[read_position].reshape(1), metadata
+    metadata.update({"layout": "flattened", "sequence_axis": None, "local_index": None})
+    return tensor.reshape(-1), metadata
 
 
 def trace_candidates_with_causal_prefix_probe_shape(
@@ -219,6 +266,8 @@ def trace_candidates_with_causal_prefix_probe_shape(
     model_chunk = _first_model_chunk(model)
     device = _model_device(model_chunk)
     pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    tp_rank = int(getattr(args, "trace_tensor_model_parallel_rank", 0) or 0)
+    tp_size = int(getattr(args, "tensor_model_parallel_size", 1) or 1)
     traces = []
     for descriptor in descriptors:
         local_descriptor = replace(descriptor, sample_index=0)
@@ -229,6 +278,7 @@ def trace_candidates_with_causal_prefix_probe_shape(
         )
         read_index = int(read_indices[0])
         read_position = read_index % packed_tokens.size(1)
+        sequence_length = int(packed_tokens.size(1))
         tokens = packed_tokens.to(device)
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices).to(device)
         captured_layers = []
@@ -239,12 +289,19 @@ def trace_candidates_with_causal_prefix_probe_shape(
                 tensor = _hook_output_tensor(output)
                 if tensor is None:
                     return
-                vector = _read_hidden_vector(tensor, read_position)
+                vector, read_metadata = _read_hidden_vector(
+                    tensor,
+                    read_position,
+                    sequence_length=sequence_length,
+                    tp_rank=tp_rank,
+                    tp_size=tp_size,
+                )
                 captured_layers.append(
                     {
                         "name": name,
                         "shape": list(tensor.shape),
-                        "read_vector": vector.float().detach().cpu().tolist(),
+                        "read_metadata": read_metadata,
+                        "read_vector": vector.float().detach().cpu().tolist() if vector is not None else None,
                     }
                 )
 

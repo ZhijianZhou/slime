@@ -1,8 +1,11 @@
 import math
 import os
 
+import torch
+
 from slime.backends.megatron_utils.rb_candidate_scoring import (
     CandidateDescriptor,
+    _read_hidden_vector,
     build_arbitrary_probe_shape_inputs,
     build_prefix_candidate_last_inputs,
     build_tree_mask_inputs,
@@ -240,6 +243,35 @@ def test_build_prefix_candidate_last_inputs_matches_sglang_score_shape():
     assert attention_mask[0, 0, 3].tolist() == [False, False, False, False]
 
 
+def test_read_hidden_vector_handles_sequence_parallel_local_shards():
+    local_tensor = torch.tensor([[[10.0, 11.0]], [[20.0, 21.0]], [[30.0, 31.0]]])
+
+    missing, missing_metadata = _read_hidden_vector(
+        local_tensor,
+        read_position=5,
+        sequence_length=6,
+        tp_rank=0,
+        tp_size=2,
+    )
+    assert missing is None
+    assert missing_metadata["owns_read_position"] is False
+    assert missing_metadata["shard_start"] == 0
+    assert missing_metadata["shard_end"] == 3
+
+    vector, metadata = _read_hidden_vector(
+        local_tensor,
+        read_position=5,
+        sequence_length=6,
+        tp_rank=1,
+        tp_size=2,
+    )
+    assert vector.tolist() == [30.0, 31.0]
+    assert metadata["owns_read_position"] is True
+    assert metadata["local_index"] == 2
+    assert metadata["shard_start"] == 3
+    assert metadata["shard_end"] == 6
+
+
 def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors():
     class FakeLayer:
         def __init__(self, offset):
@@ -302,8 +334,34 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
     assert traces[0]["read_index"] == 3
     assert traces[0]["final_value"] == 2099.0
     assert traces[0]["layers"] == [
-        {"name": "layers.0", "shape": [1, 4, 1], "read_vector": [1099.0]},
-        {"name": "layers.1", "shape": [1, 4, 1], "read_vector": [2099.0]},
+        {
+            "name": "layers.0",
+            "shape": [1, 4, 1],
+            "read_metadata": {
+                "layout": "batch_sequence_hidden",
+                "local_index": 3,
+                "owns_read_position": True,
+                "read_position": 3,
+                "sequence_axis": 1,
+                "tp_rank": 0,
+                "tp_size": 1,
+            },
+            "read_vector": [1099.0],
+        },
+        {
+            "name": "layers.1",
+            "shape": [1, 4, 1],
+            "read_metadata": {
+                "layout": "batch_sequence_hidden",
+                "local_index": 3,
+                "owns_read_position": True,
+                "read_position": 3,
+                "sequence_axis": 1,
+                "tp_rank": 0,
+                "tp_size": 1,
+            },
+            "read_vector": [2099.0],
+        },
     ]
 
 

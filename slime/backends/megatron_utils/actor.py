@@ -624,6 +624,7 @@ class MegatronTrainRayActor(TrainRayActor):
         if max_descriptors > 0:
             descriptors = descriptors[:max_descriptors]
         sample_indices = rollout_data.get("sample_indices", list(range(len(samples))))
+        self.args.trace_tensor_model_parallel_rank = mpu.get_tensor_model_parallel_rank()
 
         result = {
             "dp_rank": mpu.get_data_parallel_rank(with_context_parallel=False),
