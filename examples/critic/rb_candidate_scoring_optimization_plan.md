@@ -192,15 +192,19 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Result 2026-06-15: PASS for the SGLang-native deterministic baseline on fixed descriptor set `32` positions / `128` candidates. The naive served path used `128` per-candidate `/v1/score` requests and took `58.5609s`; the optimized grouped/cache path used `32` grouped top-m `/v1/score` requests and took `8.4342s`, giving end-to-end `single_item_speedup=6.9433x` and `request_reduction=4.0x`. Isolating cache reuse with identical grouped request shape, `grouped_flush_seconds=9.2132`, `grouped_cache_seconds=8.4342`, so cache-only speedup is `1.0924x`. Candidate values and assembled RB values are exactly equal between deterministic naive, grouped flush, and grouped cache paths (`max_abs_error=0.0` for candidate and RB comparisons). Interpretation: in deterministic SGLang mode, Plan B' has a numerically exact served baseline and a material served-path speedup; most of the current win is grouped top-m scoring, with a smaller additional Radix/cache reuse gain on this descriptor set.
 
-- [ ] **B' Phase 4: Offline usage only.**
+- [x] **B' Phase 4: Offline usage only.**
   - Produce an offline RB value / advantage-scale analysis for the fixed rollout data if requested.
   - Do not modify PPO training loop in this phase.
+
+  Result 2026-06-15: no offline RB-advantage production run was requested after the SGLang-native Phase 2/3 gate passed, so no additional scoring job was launched. PPO/training-loop code was not modified in this phase. The reusable offline artifacts remain the deterministic SGLang-native candidate/RB comparison under `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`; a future offline analysis can consume those JSONL/summary files or rerun the documented deterministic command with a larger descriptor set.
 
 - [ ] **B' Optional Live Extension: add only after offline parity and batching pass.**
   - Add critic-to-scorer weight synchronization.
   - Add RB D2 advantage injection behind an on/off config.
   - Verify RB-off is elementwise identical to original PPO.
   - Run only <=10-step smoke; do not start a long training run.
+
+  Status 2026-06-15: not started by design. The current deliverable is the offline/served scoring gate; live PPO integration still requires an explicit human go-ahead before changing weight-sync, advantage injection, or smoke-training paths.
 
 ## Files
 
