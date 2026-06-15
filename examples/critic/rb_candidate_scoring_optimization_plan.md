@@ -956,6 +956,8 @@ Update 2026-06-15: Added explicit `std_k` guard reporting to the benchmark summa
 
 Update 2026-06-15: Added `causal_mask_probe` as a diagnostic benchmark backend and kept it disabled by default. TDD evidence: the new test first failed with `ImportError: cannot import name 'score_candidates_with_causal_mask_probe_shape'`; after implementation it passed. A follow-up test forced the diagnostic path to use causal-compatible `window_size=(-1,0)`; it first failed with observed `(-1,-1)`, then passed after `_temporary_attention_mask_type(...)` learned an optional `window_size` argument. Full regression after the diagnostic backend reports `20 passed, 25 warnings in 12.65s`; py_compile for `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, and `slime/backends/megatron_utils/actor.py` exited 0.
 
+Update 2026-06-15: Added `position_probe` as a diagnostic backend to separate explicit `position_ids` from explicit `attention_mask`. TDD evidence: the new unit test first failed with `ImportError: cannot import name 'score_candidates_with_position_probe_shape'`; after implementation and actor/benchmark wiring it passed. Full RB regression reports `21 passed, 25 warnings in 14.04s`; py_compile for `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, and `slime/backends/megatron_utils/actor.py` exited 0. Small benchmark output: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/position_probe_smoke/rb_scoring_benchmark_summary.json`, with `backend=position_probe`, `num_candidates=16`, `oracle_seconds=3.1048`, `optimized_seconds=1.5753`, `speedup=1.9710`, `max_abs_error=0.0001221`, `p99_abs_error=0.0001221`, `mean_abs_error=7.6294e-06`, `passes_bf16_gate=true`, `alignment_max_abs_error=0.0`, `std_guard_passed=true`, `oracle_nonzero_std_groups=8`, `optimized_zero_std_groups=0`, `max_oracle_std=0.1325073`, `max_optimized_std=0.1325684`. Interpretation: explicit `position_ids` alone matches the probe oracle; the remaining tree-mask mismatch is caused by the explicit attention-mask path, not by the position-id/RoPE path.
+
 - [x] **Step 6: Commit**
 
 Run:
@@ -973,16 +975,21 @@ Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring be
 
 - [x] `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_critic_k_variance_probe.py -q` passes.
   - Result 2026-06-15: Docker command passed: `18 passed, 25 warnings in 12.99s`.
+  - Result 2026-06-15: After adding `position_probe`, Docker command passed: `21 passed, 25 warnings in 14.04s`.
 - [x] `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py` passes.
   - Result 2026-06-15: Host command also included `slime/backends/megatron_utils/actor.py` and `slime/ray/actor_group.py`; it exited 0.
+  - Result 2026-06-15: After adding `position_probe`, host command included `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, and `slime/backends/megatron_utils/actor.py`; it exited 0.
 - [x] Optimized backend reports `max_abs_error <= 4e-3` against the probe oracle, or is left disabled.
   - Result 2026-06-15: `causal_probe` fallback passes (`max_abs_error=0.0001221` on 128 candidates). `tree_mask` is left disabled as a correctness failure (`max_abs_error=0.015625` on the best persisted smoke).
+  - Result 2026-06-15: `position_probe` passes (`max_abs_error=0.0001221` on 16 candidates), confirming explicit `position_ids` are not the source of the tree-mask oracle mismatch.
 - [x] `std_k` guard passes for candidate groups where the oracle has nonzero spread.
   - Result 2026-06-15: Added `summarize_std_guard(...)` to future benchmark summaries and recomputed the guard from existing `rb_scoring_benchmark_values.jsonl` files without using GPU. `tree_mask_truncated_smoke`: `std_guard_passed=true`, `std_guard_groups=8`, `oracle_nonzero_std_groups=8`, `optimized_zero_std_groups=0`, `max_oracle_std=0.1325073`, `max_optimized_std=0.1337891`. `causal_probe_128_smoke`: `std_guard_passed=true`, `std_guard_groups=32`, `oracle_nonzero_std_groups=32`, `optimized_zero_std_groups=0`, `max_oracle_std=0.3288508`, `max_optimized_std=0.3288508`.
+  - Result 2026-06-15: `position_probe_smoke` summary reports `std_guard_passed=true`, `std_guard_groups=8`, `oracle_nonzero_std_groups=8`, `optimized_zero_std_groups=0`, `max_oracle_std=0.1325073`, `max_optimized_std=0.1325684`.
 - [x] Benchmark reports `oracle_seconds`, `optimized_seconds`, and `speedup`.
   - Result 2026-06-15: Persisted summaries report these fields for both failing `tree_mask` and passing `causal_probe` runs.
 - [x] No long training run is started.
   - Result 2026-06-15: Only unit tests, py_compile, process inspection, and persisted benchmark-summary inspection were run in this continuation.
+  - Result 2026-06-15: Also ran one 16-candidate `position_probe` value-scoring benchmark; no training run was started.
 - [x] No actor/policy update path is modified.
   - Result 2026-06-15: The only actor-group code in scope is diagnostic value probing (`get_train_parallel_config`, `async_probe_values`, `async_optimized_probe_values`). No train/update path was changed in this continuation.
 - [x] No production checkpoint is modified or deleted.

@@ -76,6 +76,18 @@ class CausalMaskProbeShapeCandidateValueScorer(CandidateValueScorer):
         return score_candidates_with_causal_mask_probe_shape(self.model, rollout_data, descriptors, self.args)
 
 
+class PositionProbeShapeCandidateValueScorer(CandidateValueScorer):
+    name = "position_probe"
+
+    def __init__(self, model, tokenizer, args):
+        self.model = model
+        self.tokenizer = tokenizer
+        self.args = args
+
+    def score(self, rollout_data, descriptors: Sequence[CandidateDescriptor]) -> list[float]:
+        return score_candidates_with_position_probe_shape(self.model, rollout_data, descriptors, self.args)
+
+
 def _entropy_from_logprobs(logprobs: Sequence[float]) -> float:
     probs = [math.exp(float(logprob)) for logprob in logprobs]
     mass = sum(probs)
@@ -540,6 +552,30 @@ def critic_forward_values_causal(model, packed_tokens, args, loss_mask=None):
     return output.squeeze(-1).reshape(-1)
 
 
+def critic_forward_values_position(model, packed_tokens, position_ids, args, loss_mask=None):
+    model_chunk = _first_model_chunk(model)
+    device = _model_device(model_chunk)
+    tokens = packed_tokens.to(device)
+    position_ids = position_ids.to(device)
+    if loss_mask is None:
+        loss_mask = torch.ones_like(tokens)
+    loss_mask = loss_mask.to(device)
+
+    with torch.no_grad():
+        output = model_chunk(
+            input_ids=tokens,
+            position_ids=position_ids,
+            attention_mask=None,
+            labels=None,
+            packed_seq_params=None,
+            loss_mask=loss_mask,
+        )
+
+    if isinstance(output, tuple):
+        output = output[0]
+    return output.squeeze(-1).reshape(-1)
+
+
 def critic_forward_values_causal_mask(model, packed_tokens, position_ids, attention_mask, args, loss_mask=None):
     from megatron.core.transformer.enums import AttnMaskType
 
@@ -652,6 +688,36 @@ def score_candidates_with_causal_probe_shape(
         )
         loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
         candidate_values = critic_forward_values_causal(model, packed_tokens, args, loss_mask=loss_mask)
+        values.append(float(candidate_values[read_indices[0]].detach().cpu()))
+    return values
+
+
+def score_candidates_with_position_probe_shape(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+) -> list[float]:
+    if not descriptors:
+        return []
+
+    pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    values = []
+    for descriptor in descriptors:
+        local_descriptor = replace(descriptor, sample_index=0)
+        packed_tokens, position_ids, _, read_indices = build_arbitrary_probe_shape_inputs(
+            [rollout_data[descriptor.sample_index]],
+            [local_descriptor],
+            pad_to_multiple=pad_to_multiple,
+        )
+        loss_mask = _read_position_loss_mask(packed_tokens, read_indices)
+        candidate_values = critic_forward_values_position(
+            model,
+            packed_tokens,
+            position_ids,
+            args,
+            loss_mask=loss_mask,
+        )
         values.append(float(candidate_values[read_indices[0]].detach().cpu()))
     return values
 
