@@ -49,6 +49,7 @@ from .rb_candidate_scoring import (
     TreeMaskUnfusedCandidateValueScorer,
     build_candidate_descriptors,
     rollout_batch_to_samples,
+    trace_candidates_with_causal_prefix_probe_shape,
 )
 from .update_weight.common import named_params_and_buffers
 from .update_weight.update_weight_from_disk import UpdateWeightFromDisk
@@ -598,6 +599,45 @@ class MegatronTrainRayActor(TrainRayActor):
             else:
                 raise ValueError(f"unknown RB candidate scoring backend: {backend}")
             result["candidate_values"] = scorer.score(samples, descriptors)
+
+        if self.args.offload_train:
+            del rollout_data
+            self.sleep()
+
+        return result
+
+    def layerwise_probe_values(self, rollout_data_ref: Box):
+        """Run critic-only layerwise RB candidate tracing for offline diagnostics."""
+        if self.args.offload_train:
+            self.wake_up()
+
+        rollout_data = self._get_rollout_data(rollout_data_ref)
+        samples = rollout_batch_to_samples(rollout_data)
+        positions_per_sample = getattr(
+            self.args,
+            "rb_positions_per_sample",
+            getattr(self.args, "probe_positions_per_sample", 1),
+        )
+        topm = getattr(self.args, "rb_candidate_topm", getattr(self.args, "probe_topm", 10))
+        descriptors = build_candidate_descriptors(samples, positions_per_sample=positions_per_sample, topm=topm)
+        max_descriptors = int(getattr(self.args, "rb_trace_max_descriptors", 0) or 0)
+        if max_descriptors > 0:
+            descriptors = descriptors[:max_descriptors]
+        sample_indices = rollout_data.get("sample_indices", list(range(len(samples))))
+
+        result = {
+            "dp_rank": mpu.get_data_parallel_rank(with_context_parallel=False),
+            "tp_rank": mpu.get_tensor_model_parallel_rank(),
+            "pp_rank": mpu.get_pipeline_model_parallel_rank(),
+            "is_pipeline_last_stage": mpu.is_pipeline_last_stage(),
+            "num_descriptors": len(descriptors),
+        }
+        if mpu.is_pipeline_last_stage():
+            traces = trace_candidates_with_causal_prefix_probe_shape(self.model, samples, descriptors, self.args)
+            for trace in traces:
+                sample_index = int(trace["descriptor"]["sample_index"])
+                trace["descriptor"]["global_sample_index"] = int(sample_indices[sample_index])
+            result["candidate_traces"] = traces
 
         if self.args.offload_train:
             del rollout_data

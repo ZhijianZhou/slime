@@ -172,6 +172,118 @@ class PositionProbeShapeCandidateValueScorer(CandidateValueScorer):
         return score_candidates_with_position_probe_shape(self.model, rollout_data, descriptors, self.args)
 
 
+def _module_trace_layers(model_chunk):
+    gpt_model = _unwrap_gpt_model(model_chunk)
+    decoder = getattr(gpt_model, "decoder", None) if gpt_model is not None else None
+    layers = getattr(decoder, "layers", None)
+    if layers is not None:
+        return [(f"decoder.layers.{index}", layer) for index, layer in enumerate(layers)]
+
+    layers = getattr(model_chunk, "layers", None)
+    if layers is not None:
+        return [(f"layers.{index}", layer) for index, layer in enumerate(layers)]
+
+    return []
+
+
+def _hook_output_tensor(output):
+    if isinstance(output, tuple):
+        output = output[0]
+    if isinstance(output, list):
+        output = output[0]
+    return output if hasattr(output, "detach") else None
+
+
+def _read_hidden_vector(tensor: torch.Tensor, read_position: int) -> torch.Tensor:
+    tensor = tensor.detach()
+    if tensor.dim() == 3:
+        if tensor.size(0) == 1:
+            return tensor[0, read_position, :]
+        return tensor[read_position, 0, :]
+    if tensor.dim() == 2:
+        return tensor[read_position, :]
+    if tensor.dim() == 1:
+        return tensor[read_position].reshape(1)
+    return tensor.reshape(-1)
+
+
+def trace_candidates_with_causal_prefix_probe_shape(
+    model,
+    rollout_data,
+    descriptors: Sequence[CandidateDescriptor],
+    args,
+) -> list[dict]:
+    if not descriptors:
+        return []
+
+    model_chunk = _first_model_chunk(model)
+    device = _model_device(model_chunk)
+    pad_to_multiple = max(1, int(getattr(args, "tensor_model_parallel_size", 1) or 1))
+    traces = []
+    for descriptor in descriptors:
+        local_descriptor = replace(descriptor, sample_index=0)
+        packed_tokens, _, _, read_indices = build_prefix_candidate_last_inputs(
+            [rollout_data[descriptor.sample_index]],
+            [local_descriptor],
+            pad_to_multiple=pad_to_multiple,
+        )
+        read_index = int(read_indices[0])
+        read_position = read_index % packed_tokens.size(1)
+        tokens = packed_tokens.to(device)
+        loss_mask = _read_position_loss_mask(packed_tokens, read_indices).to(device)
+        captured_layers = []
+        handles = []
+
+        def make_hook(name):
+            def hook(_module, _inputs, output):
+                tensor = _hook_output_tensor(output)
+                if tensor is None:
+                    return
+                vector = _read_hidden_vector(tensor, read_position)
+                captured_layers.append(
+                    {
+                        "name": name,
+                        "shape": list(tensor.shape),
+                        "read_vector": vector.float().detach().cpu().tolist(),
+                    }
+                )
+
+            return hook
+
+        for name, module in _module_trace_layers(model_chunk):
+            register_forward_hook = getattr(module, "register_forward_hook", None)
+            if register_forward_hook is not None:
+                handles.append(register_forward_hook(make_hook(name)))
+
+        try:
+            with torch.no_grad():
+                output = model_chunk(
+                    input_ids=tokens,
+                    position_ids=None,
+                    attention_mask=None,
+                    labels=None,
+                    packed_seq_params=None,
+                    loss_mask=loss_mask,
+                )
+        finally:
+            for handle in handles:
+                handle.remove()
+
+        if isinstance(output, tuple):
+            output = output[0]
+        final_values = output.squeeze(-1).reshape(-1)
+        trace = {
+            "descriptor": descriptor.__dict__.copy(),
+            "tokens": [int(token) for token in packed_tokens[0].tolist()],
+            "read_index": read_index,
+            "final_value": float(final_values[read_index].detach().cpu()),
+            "layers": captured_layers,
+        }
+        traces.append(trace)
+
+    return traces
+
+
 def _entropy_from_logprobs(logprobs: Sequence[float]) -> float:
     probs = [math.exp(float(logprob)) for logprob in logprobs]
     mass = sum(probs)

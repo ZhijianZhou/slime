@@ -146,6 +146,9 @@ class RayTrainGroup:
     def async_optimized_probe_values(self, rollout_data_ref):
         return [actor.optimized_probe_values.remote(rollout_data_ref) for actor in self._actor_handlers]
 
+    def async_layerwise_probe_values(self, rollout_data_ref):
+        return [actor.layerwise_probe_values.remote(rollout_data_ref) for actor in self._actor_handlers]
+
     def save_model(self, rollout_id, force_sync=False):
         """Save actor model"""
         return ray.get([actor.save_model.remote(rollout_id, force_sync=force_sync) for actor in self._actor_handlers])

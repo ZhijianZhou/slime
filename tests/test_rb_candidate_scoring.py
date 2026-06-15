@@ -20,6 +20,7 @@ from slime.backends.megatron_utils.rb_candidate_scoring import (
     score_candidates_with_tree_mask_unfused,
     summarize_std_guard,
     summarize_value_errors,
+    trace_candidates_with_causal_prefix_probe_shape,
 )
 from examples.critic.k_variance_probe import build_probe_candidate_tokens
 
@@ -237,6 +238,73 @@ def test_build_prefix_candidate_last_inputs_matches_sglang_score_shape():
     assert position_ids.tolist() == [[0, 1, 2, 3]]
     assert read_indices == [3]
     assert attention_mask[0, 0, 3].tolist() == [False, False, False, False]
+
+
+def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors():
+    class FakeLayer:
+        def __init__(self, offset):
+            self.offset = offset
+            self._hooks = []
+
+        def register_forward_hook(self, hook):
+            self._hooks.append(hook)
+
+            class Handle:
+                def remove(inner_self):
+                    self._hooks.remove(hook)
+
+            return Handle()
+
+        def __call__(self, hidden_states):
+            output = hidden_states + self.offset
+            for hook in list(self._hooks):
+                hook(self, (hidden_states,), output)
+            return output
+
+    class FakeModel:
+        def __init__(self):
+            self.layers = [FakeLayer(100.0), FakeLayer(1000.0)]
+
+        def parameters(self):
+            return iter(())
+
+        def __call__(self, **kwargs):
+            hidden = kwargs["input_ids"].float().unsqueeze(-1)
+            for layer in self.layers:
+                hidden = layer(hidden)
+            return hidden
+
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+
+    traces = trace_candidates_with_causal_prefix_probe_shape(
+        FakeModel(),
+        [sample],
+        [descriptor],
+        args=None,
+    )
+
+    assert len(traces) == 1
+    assert traces[0]["tokens"] == [10, 11, 20, 999]
+    assert traces[0]["read_index"] == 3
+    assert traces[0]["final_value"] == 2099.0
+    assert traces[0]["layers"] == [
+        {"name": "layers.0", "shape": [1, 4, 1], "read_vector": [1099.0]},
+        {"name": "layers.1", "shape": [1, 4, 1], "read_vector": [2099.0]},
+    ]
 
 
 def test_score_candidates_with_tree_mask_reads_candidate_values_and_restores_mask_type():
