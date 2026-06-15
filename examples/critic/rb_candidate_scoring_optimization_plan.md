@@ -98,6 +98,18 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   HF dtype diagnostic 2026-06-15: reran only the worst 8 descriptors from the HF-direct bf16 failure in both HF bf16 and HF fp32. Output dir: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_hf_score_parity/iter29_worst8_dtype`. Result: bf16 worst8 `max_abs_error=0.0400390625`, `mean_abs_error=0.0263061523`, `passes_gate=false`; fp32 worst8 `max_abs_error=0.0218197554`, `mean_abs_error=0.0158219757`, `passes_gate=false`. fp32 improves the worst-case errors but still misses the `1e-2` Phase 2 gate. Interpretation: dtype/backend numerical precision contributes to the drift, but it is not sufficient to explain or fix parity. The remaining blocker is likely Megatron->HF conversion/layout semantics or HF/SGLang Qwen3 implementation equivalence against Megatron TE, not request construction or sampling stochasticity.
 
+  SGLang-native baseline tool 2026-06-15: added `examples/critic/rb_sglang_cache_baseline.py` to stop using Megatron as the served-scoring optimization oracle. The tool compares two SGLang-only paths on the same fixed descriptors: (1) `naive_sglang`, one `/v1/score` request per candidate (`query=prefix_t`, `items=[[k]]`); (2) `grouped_sglang`, one `/v1/score` request per `(sample,response_index)` with all top-m candidates (`items=[[k1], [k2], ...]`) so the scorer can reuse the shared prefix. It also scores the D1 tail base once per position, computes `V_RB=sum_k pi(k)V(s_t+k)+(1-P(C))V(s_t)` for both candidate paths, and writes candidate/RB comparison JSONL plus a summary. TDD evidence: `tests/test_rb_sglang_cache_baseline.py` first failed with `ModuleNotFoundError: No module named 'examples.critic.rb_sglang_cache_baseline'`; after implementation, Docker `python3 -m pytest tests/test_rb_sglang_cache_baseline.py tests/test_rb_sglang_score_parity.py -q` passed (`7 passed, 2 warnings in 7.81s`), and host `python3 -m py_compile examples/critic/rb_sglang_cache_baseline.py tests/test_rb_sglang_cache_baseline.py` exited 0.
+
+  SGLang-native baseline run status 2026-06-15: not launched yet because all 8 GPUs are currently occupied by `/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/app/gpu_guard.py worker --gpus all --matrix-size 4096 --duty-cycle 0.8 --mem-fraction 0.75 --duration 168.0`, with `nvidia-smi` showing every GPU at `~106GB/143GB` and `100%` utilization. The previously successful scorer configuration needs roughly another `35GB` on one GPU (`CUDA_VISIBLE_DEVICES=7`, `--mem-fraction-static 0.26`), so running now would interfere with the guard workload. Command to run when one GPU is free:
+
+  ```bash
+  # terminal 1: scorer
+  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && CUDA_VISIBLE_DEVICES=7 python3 -m sglang.launch_server --model-path /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/critic_hf_scorer_iter29 --host 0.0.0.0 --port 30123 --dtype bfloat16 --context-length 8192 --mem-fraction-static 0.26 --max-running-requests 16 --trust-remote-code --skip-server-warmup'
+
+  # terminal 2: SGLang-native naive vs grouped baseline
+  sudo docker exec qy-dexterzhou-gpu0_1_2_3_4_5_6_7 /bin/bash -lc 'cd /mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge/slime && PYTHONPATH=. python3 examples/critic/rb_sglang_cache_baseline.py --endpoint http://127.0.0.1:30123 --rollout-dump /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rollout_dumps/rollout_0.pt --benchmark-summary /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_summary.json --benchmark-values /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_scoring_benchmark/causal_prefix_probe_128_smoke/rb_scoring_benchmark_values.jsonl --output-dir /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128 --atol 0.001'
+  ```
+
 - [ ] **B' Phase 3: Validate inference batching and prefix sharing.**
   - Batch candidates by trajectory / GRPO group so nested prefixes are submitted compactly while KV is hot.
   - Record throughput, latency, candidate count, and any available prefix-cache / KV-hit signal.
@@ -1094,6 +1106,7 @@ Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring be
   - Result 2026-06-15: After adding `tree_mask_unfused`, Docker command passed: `26 passed, 25 warnings in 12.75s`.
   - Result 2026-06-15: After adding `causal_unfused_probe`, Docker command passed: `27 passed, 25 warnings in 13.06s`.
   - Result 2026-06-15: After adding `causal_prefix_probe`, Docker command `python3 -m pytest tests/test_rb_candidate_scoring.py tests/test_rb_sglang_score_parity.py -q` passed: `24 passed, 25 warnings in 13.06s`.
+  - Result 2026-06-15: After adding `rb_sglang_cache_baseline.py`, Docker command `python3 -m pytest tests/test_rb_sglang_cache_baseline.py tests/test_rb_sglang_score_parity.py -q` passed: `7 passed, 2 warnings in 7.81s`.
 - [x] `python3 -m py_compile examples/critic/rb_scoring_benchmark.py slime/backends/megatron_utils/rb_candidate_scoring.py` passes.
   - Result 2026-06-15: Host command also included `slime/backends/megatron_utils/actor.py` and `slime/ray/actor_group.py`; it exited 0.
   - Result 2026-06-15: After adding `position_probe`, host command included `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, and `slime/backends/megatron_utils/actor.py`; it exited 0.
@@ -1102,6 +1115,7 @@ Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring be
   - Result 2026-06-15: After adding `causal_env_probe`, host command included `examples/critic/rb_scoring_benchmark.py`, `slime/backends/megatron_utils/rb_candidate_scoring.py`, and `slime/backends/megatron_utils/actor.py`; it exited 0.
   - Result 2026-06-15: After adding the tree-mask env-mode diagnostics and `causal_unfused_probe`, the same py_compile command exited 0.
   - Result 2026-06-15: After adding `causal_prefix_probe`, host command included `slime/backends/megatron_utils/rb_candidate_scoring.py`, `slime/backends/megatron_utils/actor.py`, `examples/critic/rb_scoring_benchmark.py`, and `tests/test_rb_candidate_scoring.py`; it exited 0.
+  - Result 2026-06-15: After adding the SGLang-native baseline tool, host command `python3 -m py_compile examples/critic/rb_sglang_cache_baseline.py tests/test_rb_sglang_cache_baseline.py` exited 0.
 - [x] Optimized backend reports `max_abs_error <= 4e-3` against the probe oracle, or is left disabled.
   - Result 2026-06-15: `causal_probe` fallback passes (`max_abs_error=0.0001221` on 128 candidates). `tree_mask` is left disabled as a correctness failure (`max_abs_error=0.015625` on the best persisted smoke).
   - Result 2026-06-15: `position_probe` passes (`max_abs_error=0.0001221` on 16 candidates), confirming explicit `position_ids` are not the source of the tree-mask oracle mismatch.
@@ -1133,6 +1147,7 @@ Result 2026-06-13: Commit succeeded as part of `f7ec97de feat: add rb scoring be
   - Result 2026-06-15: Also ran 16-candidate `tree_mask_no_env` (failed before summary), `tree_mask_unfused`, and `causal_unfused_probe` value-scoring benchmarks; no training run was started.
   - Result 2026-06-15: Also ran one 128-candidate `causal_prefix_probe` value-scoring benchmark; no training run was started.
   - Result 2026-06-15: Also ran HF direct parity diagnostics on fixed rollout descriptors (`128` bf16 values plus `8` worst-case bf16/fp32 values); no training run was started.
+  - Result 2026-06-15: Added SGLang-native naive-vs-grouped baseline tooling and tests only; the scorer experiment was not started because all GPUs were occupied by `gpu_guard.py worker --gpus all` at `100%` utilization.
 - [x] No actor/policy update path is modified.
   - Result 2026-06-15: The only actor-group code in scope is diagnostic value probing (`get_train_parallel_config`, `async_probe_values`, `async_optimized_probe_values`). No train/update path was changed in this continuation.
 - [x] No production checkpoint is modified or deleted.
