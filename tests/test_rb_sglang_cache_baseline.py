@@ -4,7 +4,10 @@ import pytest
 
 from examples.critic.rb_sglang_cache_baseline import (
     build_base_score_requests,
+    build_full_sequence_topm_requests,
     build_naive_score_requests,
+    build_sampled_sequence_terminal_requests,
+    summarize_request_workload,
     compare_scored_rows,
     compute_rb_values,
     score_requests,
@@ -69,6 +72,126 @@ def test_build_base_score_requests_scores_prefix_last_token():
                 }
             ],
         }
+    ]
+
+
+def test_build_full_sequence_topm_requests_uses_every_response_position_top5():
+    samples = [
+        {
+            "tokens": [10, 11, 20, 21],
+            "response_length": 2,
+            "rollout_topm_ids": [
+                [101, 102, 103, 104, 105, 106],
+                [201, 202, 203, 204, 205, 206],
+            ],
+            "rollout_topm_logprobs": [
+                [-0.1, -0.2, -0.3, -0.4, -0.5, -0.6],
+                [-1.1, -1.2, -1.3, -1.4, -1.5, -1.6],
+            ],
+        },
+        {
+            "tokens": [30, 31, 32],
+            "response_length": 1,
+            "rollout_topm_ids": [
+                [301, 302, 303, 304, 305],
+            ],
+            "rollout_topm_logprobs": [
+                [-2.1, -2.2, -2.3, -2.4, -2.5],
+            ],
+        },
+    ]
+
+    requests = build_full_sequence_topm_requests(samples, topm=5)
+
+    assert [request["key"] for request in requests] == [(0, 0), (0, 1), (1, 0)]
+    assert requests[0]["query"] == [10, 11]
+    assert requests[0]["items"] == [[101], [102], [103], [104], [105]]
+    assert requests[1]["query"] == [10, 11, 20]
+    assert requests[1]["items"] == [[201], [202], [203], [204], [205]]
+    assert requests[2]["query"] == [30, 31]
+    assert requests[2]["items"] == [[301], [302], [303], [304], [305]]
+    assert requests[1]["records"][4] == {
+        "sample_index": 0,
+        "response_index": 1,
+        "candidate_index": 4,
+        "candidate_token_id": 205,
+        "oracle_value": 0.0,
+    }
+
+
+def test_summarize_request_workload_labels_full_sequence_smoke_limits():
+    requests = [
+        {"key": (0, 0), "query": [10, 11], "items": [[101], [102], [103], [104], [105]]},
+        {"key": (0, 1), "query": [10, 11, 20], "items": [[201], [202], [203]]},
+    ]
+
+    summary = summarize_request_workload(
+        requests,
+        mode="full_sequence",
+        topm=5,
+        max_samples=1,
+        max_response_positions_per_sample=2,
+    )
+
+    assert summary == {
+        "mode": "full_sequence",
+        "full_sequence": True,
+        "topm": 5,
+        "is_smoke": True,
+        "num_positions": 2,
+        "num_candidates": 8,
+        "num_samples": 1,
+        "min_candidates_per_position": 3,
+        "max_candidates_per_position": 5,
+        "positions_with_fewer_than_topm": 1,
+        "max_samples": 1,
+        "max_response_positions_per_sample": 2,
+    }
+
+
+def test_build_sampled_sequence_terminal_requests_scores_real_sequence_last_token():
+    samples = [
+        {
+            "tokens": [10, 11, 20, 21],
+            "response_length": 2,
+        },
+        {
+            "tokens": [30, 31, 32],
+            "response_length": 1,
+        },
+    ]
+
+    requests = build_sampled_sequence_terminal_requests(samples)
+
+    assert requests == [
+        {
+            "key": (0,),
+            "query": [10, 11, 20],
+            "items": [[21]],
+            "records": [
+                {
+                    "sample_index": 0,
+                    "response_index": 1,
+                    "candidate_index": -2,
+                    "candidate_token_id": 21,
+                    "oracle_value": 0.0,
+                }
+            ],
+        },
+        {
+            "key": (1,),
+            "query": [30, 31],
+            "items": [[32]],
+            "records": [
+                {
+                    "sample_index": 1,
+                    "response_index": 0,
+                    "candidate_index": -2,
+                    "candidate_token_id": 32,
+                    "oracle_value": 0.0,
+                }
+            ],
+        },
     ]
 
 

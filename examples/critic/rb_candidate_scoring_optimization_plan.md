@@ -200,7 +200,8 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
 - [ ] **B' Phase 5: Zero-error acceleration ceiling plan.**
   - Purpose: find the highest speedup available while preserving the current deterministic SGLang-native exactness (`candidate max_abs_error=0.0`, `RB max_abs_error=0.0`) against the naive served `/v1/score` baseline.
-  - Baseline to preserve: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`, fixed descriptor set `32` positions / `128` candidates, deterministic scorer, candidate-only `58.5609s -> 8.4342s` (`6.9433x`), cache-only `9.2132s -> 8.4342s` (`1.0924x`), and full candidate+base estimate `59.6752s -> 9.5485s` (`6.2497x`, using `base_seconds=1.1143`).
+  - Workload correction 2026-06-15: the real RB experiment is **full response sequence top5**, not a sparse position probe. Every response position in each selected sampled sequence must score `topm=5` candidates from `rollout_topm_ids/logprobs`. The old fixed descriptor set `32` positions / `128` candidates is retained only as a smoke/debug baseline, not a performance conclusion.
+  - Prior smoke baseline for reference: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`, fixed descriptor set `32` positions / `128` candidates, deterministic scorer, candidate-only `58.5609s -> 8.4342s` (`6.9433x`), cache-only `9.2132s -> 8.4342s` (`1.0924x`), and full candidate+base estimate `59.6752s -> 9.5485s` (`6.2497x`, using `base_seconds=1.1143`).
   - Hard invariant for every step below: do not accept a speedup if either candidate or assembled RB comparison has nonzero error. Non-deterministic fast mode is a separate accuracy/throughput tradeoff and is out of scope for this zero-error ceiling pass.
 
   Sequential implementation plan, not executed yet:
@@ -212,38 +213,47 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
      - Do not read `rollout_topm_ids` or expand by candidate tokens in either baseline. If a baseline needs response positions for filtering, it may read `response_length`, `tokens`, and `prompt_length` only.
      - Comparison table: report Baseline1 and Baseline2 side by side with RB candidate-only seconds, RB base seconds, and full RB seconds. This answers two different questions: Baseline1 estimates the ordinary PPO critic-value cost without RB; Baseline2 estimates the cheapest served-score proxy for real sampled trajectories.
 
-  1. **Measurement hygiene and full-RB timing.**
+  1. **Full-sequence top5 request construction.**
+     - Extend `examples/critic/rb_sglang_cache_baseline.py` with a mode that builds records directly from rollout samples instead of `benchmark_values.jsonl`.
+     - For each selected sample and every response index `0..response_length-1`, create exactly five candidate records from `rollout_topm_ids[response_index][:5]`; use `query=tokens[:prompt_length + response_index]` and `items=[[k1], ..., [k5]]`.
+     - Request ordering default for full-sequence mode must be `(sample_index, response_index asc)` to keep prefixes hot in Radix cache.
+     - The output summary must report `full_sequence=true`, `topm=5`, `num_response_positions`, `num_candidates`, `num_samples`, response length stats, and whether any positions had fewer than five candidates.
+     - For developer smoke only, allow `--max-samples` and `--max-response-positions-per-sample`; any result using these limits must be labeled `is_smoke=true` and cannot be used as the full-sequence efficiency conclusion.
+
+     Implementation 2026-06-15: added `build_full_sequence_topm_requests(...)` and `--mode full_sequence` to `examples/critic/rb_sglang_cache_baseline.py`. In full-sequence mode the script loads rollout samples directly, creates one grouped `/v1/score` request per `(sample_index,response_index)`, uses `query=tokens[:prompt_length + response_index]`, and takes `topm=5` candidates from `rollout_topm_ids`. Added smoke limit args `--max-samples` and `--max-response-positions-per-sample`; summary fields now include `mode`, `full_sequence`, `topm`, `is_smoke`, `num_positions`, `num_candidates`, `num_samples`, candidate-count min/max, and `positions_with_fewer_than_topm`. Also added Baseline2 served terminal-value proxy requests for real sampled sequences (`build_sampled_sequence_terminal_requests`) and summary fields `baseline2_sglang_*`. Verification: Docker `python3 -m pytest tests/test_rb_sglang_cache_baseline.py tests/test_rb_sglang_score_parity.py -q` passed (`11 passed, 2 warnings in 10.25s`); host `python3 -m py_compile examples/critic/rb_sglang_cache_baseline.py tests/test_rb_sglang_cache_baseline.py` exited 0. No GPU experiment has been run for this step yet.
+
+  2. **Measurement hygiene and full-RB timing.**
      - Extend `examples/critic/rb_sglang_cache_baseline.py` summary with explicit `full_naive_seconds = naive_seconds + base_seconds`, `full_grouped_cache_seconds = grouped_cache_seconds + base_seconds`, and `full_speedup = full_naive_seconds / full_grouped_cache_seconds`.
      - Add repeat support, e.g. `--repeat 3`, writing per-repeat JSONL plus median/min timing fields. Keep one scorer process warm across repeats.
      - Tests: add unit coverage that summary math reports candidate-only and full-RB speedups separately; no GPU needed.
-     - First experiment after implementation: rerun the current deterministic descriptor set unchanged to establish the no-error timing confidence interval.
+     - First experiment after implementation: run a labeled full-sequence smoke with a tiny sample cap to verify the end-to-end path, then run the uncapped full-sequence top5 benchmark only after the smoke is exact.
 
-  2. **Request ordering ceiling.**
+  3. **Request ordering ceiling.**
      - Add request-order modes to the baseline client: `as_loaded`, `sample_position_asc`, and `sample_position_desc`.
      - Expected best zero-error mode is `sample_position_asc`: for each trajectory, submit increasing response positions so Radix cache can reuse growing prefixes while they are hot.
      - Gate: all order modes must compare exactly against deterministic naive rows; report candidate-only, cache-only, and full-RB timing. Keep the fastest exact mode as the new default.
 
-  3. **HTTP/client overhead ceiling.**
+  4. **HTTP/client overhead ceiling.**
      - Replace one-shot `requests.post(...)` calls with a persistent `requests.Session` path behind a flag, without changing request JSON shape.
      - Add an optional bounded-concurrency client mode only after the session mode passes exact parity. Start with deterministic-preserving conservative settings: concurrency `1,2,4`, same ordered request list, and no cache flush during grouped-cache timing.
      - Gate: if concurrency changes any candidate/RB value, disable that concurrency for zero-error mode. If it preserves exactness, record wall time and pick the fastest exact concurrency.
 
-  4. **Top-m amortization ceiling.**
-     - Run the same deterministic benchmark at `topm=4`, `topm=8`, and `topm=10` using the rollout's stored top-10. Keep the same number of response positions for the first pass.
+  5. **Top-m amortization ceiling.**
+     - Required production shape is `topm=5`. Optional sensitivity runs may compare `topm=1`, `topm=5`, and `topm=10` on the same full-sequence sample set using the rollout's stored top-10.
      - Report candidate throughput (`candidates/sec`), request count, and full-RB speedup. The request-reduction upper bound should scale roughly with `m`, but SGLang item-batch compute may become the bottleneck.
-     - Gate: exact candidate/RB parity for every `topm`; if top-10 remains exact, it becomes the recommended production scoring shape because it increases candidate coverage without increasing position-level request count.
+     - Gate: exact candidate/RB parity for every `topm`; the Phase 5 recommendation must include top5 because that is the requested RB experiment shape.
 
-  5. **Base-value reuse ceiling.**
+  6. **Base-value reuse ceiling.**
      - Add an accounting mode that checks whether `V(s_t)` can be reused from already scored sampled-token candidates at adjacent selected positions. Exact reuse is allowed only when `(sample_index, response_index - 1, sampled_token)` was scored in the same deterministic run and the key maps to the same token sequence ending at `s_t`.
      - Keep the current separate base request as fallback for all misses; never approximate missing base values.
      - Report base reuse hit rate, saved base requests, full-RB timing, and exact RB parity. This step targets the current `base_seconds=1.1143` tail, so expected absolute gain is bounded but useful for large position counts.
 
-  6. **Server capacity sweep under deterministic exactness.**
+  7. **Server capacity sweep under deterministic exactness.**
      - Sweep only deterministic-safe serving parameters: `--max-running-requests`, `--mem-fraction-static`, and client chunk size. Keep `--enable-deterministic-inference` fixed.
      - For each configuration, run the fastest exact client/order/topm settings from steps 1-5 and record max_total_num_tokens, OOM/hang status, candidate/RB parity, candidate-only speedup, cache-only speedup, and full-RB speedup.
      - Stop the sweep when two larger settings fail to improve median full-RB speed by at least `5%` or when memory pressure/OOM appears.
 
-  7. **Ceiling report and recommendation.**
+  8. **Ceiling report and recommendation.**
      - Write a compact table in this plan with the best exact configuration from each step: descriptor count, topm, requests, candidate seconds, base seconds, full seconds, speedups, and parity fields.
      - Declare the current zero-error acceleration ceiling as the fastest configuration with `candidate max_abs_error=0.0` and `RB max_abs_error=0.0`.
      - Do not change live training, weight sync, or advantage injection in this phase.

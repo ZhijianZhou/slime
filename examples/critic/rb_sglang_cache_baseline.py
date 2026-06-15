@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
+import torch
 from examples.critic.rb_sglang_score_parity import (
     build_score_requests,
     flatten_served_scores,
@@ -62,6 +63,107 @@ def build_base_score_requests(grouped_requests: list[dict[str, Any]]) -> list[di
     return requests_payload
 
 
+def build_full_sequence_topm_requests(
+    samples: list[dict[str, Any]],
+    *,
+    topm: int,
+    max_samples: int | None = None,
+    max_response_positions_per_sample: int | None = None,
+) -> list[dict[str, Any]]:
+    requests_payload = []
+    selected_samples = samples[:max_samples] if max_samples is not None else samples
+    for sample_index, sample in enumerate(selected_samples):
+        tokens = list(sample["tokens"])
+        response_length = int(sample["response_length"])
+        prompt_length = len(tokens) - response_length
+        if prompt_length < 0:
+            raise ValueError(f"sample {sample_index} has response_length > token length")
+        position_count = response_length
+        if max_response_positions_per_sample is not None:
+            position_count = min(position_count, int(max_response_positions_per_sample))
+        for response_index in range(position_count):
+            topm_ids = list(sample["rollout_topm_ids"][response_index])[:topm]
+            records = [
+                {
+                    "sample_index": sample_index,
+                    "response_index": response_index,
+                    "candidate_index": candidate_index,
+                    "candidate_token_id": int(candidate_token_id),
+                    "oracle_value": 0.0,
+                }
+                for candidate_index, candidate_token_id in enumerate(topm_ids)
+            ]
+            requests_payload.append(
+                {
+                    "key": (sample_index, response_index),
+                    "query": tokens[: prompt_length + response_index],
+                    "items": [[int(candidate_token_id)] for candidate_token_id in topm_ids],
+                    "records": records,
+                }
+            )
+    return requests_payload
+
+
+def build_sampled_sequence_terminal_requests(
+    samples: list[dict[str, Any]],
+    *,
+    max_samples: int | None = None,
+) -> list[dict[str, Any]]:
+    requests_payload = []
+    selected_samples = samples[:max_samples] if max_samples is not None else samples
+    for sample_index, sample in enumerate(selected_samples):
+        tokens = list(sample["tokens"])
+        if len(tokens) < 2:
+            raise ValueError(f"sample {sample_index} needs at least two tokens for terminal scoring")
+        response_length = int(sample["response_length"])
+        response_index = max(0, response_length - 1)
+        terminal_token = int(tokens[-1])
+        requests_payload.append(
+            {
+                "key": (sample_index,),
+                "query": tokens[:-1],
+                "items": [[terminal_token]],
+                "records": [
+                    {
+                        "sample_index": sample_index,
+                        "response_index": response_index,
+                        "candidate_index": -2,
+                        "candidate_token_id": terminal_token,
+                        "oracle_value": 0.0,
+                    }
+                ],
+            }
+        )
+    return requests_payload
+
+
+def summarize_request_workload(
+    requests_payload: list[dict[str, Any]],
+    *,
+    mode: str,
+    topm: int,
+    max_samples: int | None,
+    max_response_positions_per_sample: int | None,
+) -> dict[str, Any]:
+    candidate_counts = [len(request["items"]) for request in requests_payload]
+    sample_indices = {int(request["key"][0]) for request in requests_payload}
+    is_smoke = max_samples is not None or max_response_positions_per_sample is not None
+    return {
+        "mode": mode,
+        "full_sequence": mode == "full_sequence",
+        "topm": int(topm),
+        "is_smoke": is_smoke,
+        "num_positions": len(requests_payload),
+        "num_candidates": sum(candidate_counts),
+        "num_samples": len(sample_indices),
+        "min_candidates_per_position": min(candidate_counts) if candidate_counts else None,
+        "max_candidates_per_position": max(candidate_counts) if candidate_counts else None,
+        "positions_with_fewer_than_topm": sum(count < int(topm) for count in candidate_counts),
+        "max_samples": max_samples,
+        "max_response_positions_per_sample": max_response_positions_per_sample,
+    }
+
+
 def flush_score_cache(endpoint: str, *, timeout: float) -> None:
     response = requests.post(endpoint.rstrip("/") + "/flush_cache", timeout=timeout)
     response.raise_for_status()
@@ -99,6 +201,14 @@ def _candidate_key(row: dict[str, Any]) -> tuple[int, int, int]:
 
 def _position_key(row: dict[str, Any]) -> tuple[int, int]:
     return (int(row["sample_index"]), int(row["response_index"]))
+
+
+def count_request_tokens(requests_payload: list[dict[str, Any]]) -> int:
+    total = 0
+    for request in requests_payload:
+        total += len(request["query"])
+        total += sum(len(item) for item in request["items"])
+    return total
 
 
 def compare_scored_rows(
@@ -242,12 +352,21 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare naive and grouped SGLang RB candidate scoring.")
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--rollout-dump", required=True)
-    parser.add_argument("--benchmark-summary", required=True)
-    parser.add_argument("--benchmark-values", required=True)
+    parser.add_argument("--benchmark-summary")
+    parser.add_argument("--benchmark-values")
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--mode", choices=["benchmark", "full_sequence"], default="benchmark")
+    parser.add_argument("--topm", type=int, default=5)
+    parser.add_argument("--max-samples", type=int)
+    parser.add_argument("--max-response-positions-per-sample", type=int)
     parser.add_argument("--atol", type=float, default=1e-3)
     parser.add_argument("--timeout", type=float, default=300.0)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.mode == "benchmark" and (not args.benchmark_summary or not args.benchmark_values):
+        parser.error("--benchmark-summary and --benchmark-values are required in benchmark mode")
+    if args.topm <= 0:
+        parser.error("--topm must be positive")
+    return args
 
 
 def main() -> None:
@@ -255,12 +374,29 @@ def main() -> None:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    benchmark_summary = json.loads(Path(args.benchmark_summary).read_text(encoding="utf-8"))
-    samples = load_group_samples(args.rollout_dump, benchmark_summary)
-    records = load_jsonl(args.benchmark_values)
-    grouped_requests = build_score_requests(samples, records)
+    if args.mode == "benchmark":
+        benchmark_summary = json.loads(Path(args.benchmark_summary).read_text(encoding="utf-8"))
+        samples = load_group_samples(args.rollout_dump, benchmark_summary)
+        records = load_jsonl(args.benchmark_values)
+        grouped_requests = build_score_requests(samples, records)
+    else:
+        dump = torch.load(args.rollout_dump, map_location="cpu", weights_only=False)
+        samples = list(dump["samples"])
+        grouped_requests = build_full_sequence_topm_requests(
+            samples,
+            topm=args.topm,
+            max_samples=args.max_samples,
+            max_response_positions_per_sample=args.max_response_positions_per_sample,
+        )
     naive_requests = build_naive_score_requests(grouped_requests)
     base_requests = build_base_score_requests(grouped_requests)
+    workload_summary = summarize_request_workload(
+        grouped_requests,
+        mode=args.mode,
+        topm=args.topm,
+        max_samples=args.max_samples,
+        max_response_positions_per_sample=args.max_response_positions_per_sample,
+    )
 
     start = time.perf_counter()
     naive_rows = score_requests(args.endpoint, naive_requests, timeout=args.timeout)
@@ -283,6 +419,16 @@ def main() -> None:
     start = time.perf_counter()
     base_rows = score_requests(args.endpoint, base_requests, timeout=args.timeout)
     base_seconds = time.perf_counter() - start
+
+    baseline2_rows = []
+    baseline2_seconds = None
+    baseline2_requests = []
+    if args.mode == "full_sequence":
+        baseline2_requests = build_sampled_sequence_terminal_requests(samples, max_samples=args.max_samples)
+        flush_score_cache(args.endpoint, timeout=args.timeout)
+        start = time.perf_counter()
+        baseline2_rows = score_requests(args.endpoint, baseline2_requests, timeout=args.timeout)
+        baseline2_seconds = time.perf_counter() - start
 
     single_item_candidate_compare_rows, single_item_candidate_compare_summary = compare_scored_rows(
         naive_rows,
@@ -321,6 +467,7 @@ def main() -> None:
         "rollout_dump": args.rollout_dump,
         "benchmark_summary": args.benchmark_summary,
         "benchmark_values": args.benchmark_values,
+        **workload_summary,
         "num_candidates": len(naive_rows),
         "num_positions": len(base_rows),
         "naive_num_requests": len(naive_requests),
@@ -331,6 +478,23 @@ def main() -> None:
         "grouped_flush_seconds": grouped_flush_seconds,
         "grouped_cache_seconds": grouped_cache_seconds,
         "base_seconds": base_seconds,
+        "full_naive_seconds": naive_seconds + base_seconds,
+        "full_grouped_cache_seconds": grouped_cache_seconds + base_seconds,
+        "full_speedup": (
+            (naive_seconds + base_seconds) / (grouped_cache_seconds + base_seconds)
+            if grouped_cache_seconds + base_seconds > 0
+            else None
+        ),
+        "baseline2_sglang_kind": "terminal_value_proxy" if args.mode == "full_sequence" else None,
+        "baseline2_sglang_num_requests": len(baseline2_requests),
+        "baseline2_sglang_num_tokens": count_request_tokens(baseline2_requests),
+        "baseline2_sglang_seconds": baseline2_seconds,
+        "baseline2_sglang_tokens_per_second": (
+            count_request_tokens(baseline2_requests) / baseline2_seconds
+            if baseline2_seconds and baseline2_seconds > 0
+            else None
+        ),
+        "baseline2_sglang_cache_mode": "flush_once_before_terminal_proxy" if args.mode == "full_sequence" else None,
         "single_item_speedup": naive_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None,
         "cache_speedup": (
             grouped_flush_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None
@@ -349,6 +513,8 @@ def main() -> None:
     _write_jsonl(output_dir / "naive_rb_values.jsonl", naive_rb_rows)
     _write_jsonl(output_dir / "grouped_flush_rb_values.jsonl", grouped_flush_rb_rows)
     _write_jsonl(output_dir / "grouped_cache_rb_values.jsonl", grouped_cache_rb_rows)
+    if baseline2_rows:
+        _write_jsonl(output_dir / "baseline2_sglang_terminal_values.jsonl", baseline2_rows)
     _write_jsonl(output_dir / "single_item_candidate_compare.jsonl", single_item_candidate_compare_rows)
     _write_jsonl(output_dir / "cache_candidate_compare.jsonl", cache_candidate_compare_rows)
     _write_jsonl(output_dir / "single_item_rb_compare.jsonl", single_item_rb_compare_rows)
