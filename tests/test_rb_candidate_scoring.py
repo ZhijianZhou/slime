@@ -9,6 +9,7 @@ from slime.backends.megatron_utils.rb_candidate_scoring import (
     rollout_batch_to_samples,
     select_entropy_positions,
     score_candidates_with_causal_mask_probe_shape,
+    score_candidates_with_causal_temp_probe_shape,
     score_candidates_with_position_probe_shape,
     score_candidates_with_tree_mask,
     summarize_std_guard,
@@ -330,6 +331,58 @@ def test_score_candidates_with_causal_mask_probe_shape_uses_explicit_causal_mask
     assert getattr(model.seen_mask_type_during_forward, "name", model.seen_mask_type_during_forward) == "causal"
     assert model.seen_window_size_during_forward == (-1, 0)
     assert model.attention.attn_mask_type == "arbitrary"
+
+
+def test_score_candidates_with_causal_temp_probe_shape_sets_context_without_mask_or_position_ids():
+    class FakeAttention:
+        def __init__(self):
+            self.attn_mask_type = "arbitrary"
+            self.window_size = (-1, -1)
+
+    class FakeModel:
+        def __init__(self):
+            self.attention = FakeAttention()
+            self.seen_attention_mask = "unset"
+            self.seen_position_ids = "unset"
+            self.seen_mask_type_during_forward = None
+            self.seen_window_size_during_forward = None
+
+        def modules(self):
+            return [self, self.attention]
+
+        def __call__(self, **kwargs):
+            self.seen_attention_mask = kwargs["attention_mask"]
+            self.seen_position_ids = kwargs["position_ids"]
+            self.seen_mask_type_during_forward = self.attention.attn_mask_type
+            self.seen_window_size_during_forward = self.attention.window_size
+            return kwargs["input_ids"].float().unsqueeze(-1)
+
+    sample = {
+        "tokens": [10, 11, 20, 21, 22],
+        "response_length": 3,
+        "prompt_length": 2,
+    }
+    descriptor = CandidateDescriptor(
+        sample_index=0,
+        response_index=1,
+        candidate_index=0,
+        candidate_token_id=999,
+        next_token_id=22,
+        base_value_index=1,
+        sampled_value_index=2,
+        is_sampled_token=False,
+    )
+    model = FakeModel()
+
+    values = score_candidates_with_causal_temp_probe_shape(model, [sample], [descriptor], args=None)
+
+    assert values == [999.0]
+    assert model.seen_attention_mask is None
+    assert model.seen_position_ids is None
+    assert getattr(model.seen_mask_type_during_forward, "name", model.seen_mask_type_during_forward) == "causal"
+    assert model.seen_window_size_during_forward == (-1, 0)
+    assert model.attention.attn_mask_type == "arbitrary"
+    assert model.attention.window_size == (-1, -1)
 
 
 def test_score_candidates_with_position_probe_shape_uses_position_ids_without_mask():
