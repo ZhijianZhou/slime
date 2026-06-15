@@ -45,10 +45,16 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
 ### Plan B' To-Do
 
-- [ ] **B' Phase 1: Verify top-m rollout data is present.**
+- [x] **B' Phase 1: Verify top-m rollout data is present.**
   - Inspect rollout dumps used by the benchmark and confirm `rollout_topm_ids [R,m]`, `rollout_topm_logprobs [R,m]`, `rollout_log_probs [R]`, `tokens`, and `response_lengths` exist.
   - Sanity check sampled token consistency: when `y_t` appears in top-m, its top-m logprob should match `rollout_log_probs[t]` within tolerance.
   - Write the exact dump path, shape summary, and sampled-token consistency result in this plan.
+
+  Result 2026-06-15: PASS on the benchmark default dump `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rollout_dumps/rollout_0.pt`. The dump is a dict with keys `rollout_id` and `samples`; it contains `1024` samples. Required fields are present for every sample: `tokens`, `response_length`, `rollout_log_probs`, `rollout_topm_ids`, and `rollout_topm_logprobs`; there were no length mismatches among these fields.
+
+  Shape summary: response lengths are `min=1648`, `max=7168`, `mean=6187.4365`; token lengths are `min=1717`, `max=7454`. All inspected top-m rows have width `10` (`6335935` response positions total), matching the rollout configuration `ROLLOUT_TOP_LOGPROBS_NUM=10`.
+
+  Sampled-token consistency: checked `6335935` response positions. The sampled token appeared in the stored top-10 at `6331826` positions (`hit_rate=0.9993515`). On all hits, `rollout_topm_logprobs[t][rank(y_t)]` matched `rollout_log_probs[t]` exactly (`max_abs_diff=0.0`, no diff examples). There were `4109` misses where the sampled token was outside top-10; these are tail-sample positions and do not block B' because the sampled token logprob is still retained separately in `rollout_log_probs`.
 
 - [ ] **B' Phase 2: Build served-critic parity gate.**
   - Identify the existing Megatron-to-HF/SGLang checkpoint conversion path for Qwen3-4B critic and document the command.
