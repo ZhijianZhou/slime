@@ -57,6 +57,15 @@ def _hook_output_tensor(output: Any) -> torch.Tensor:
     return output
 
 
+def _hook_input_tensor(inputs: tuple[Any, ...], kwargs: dict[str, Any]) -> torch.Tensor:
+    if inputs:
+        return _hook_output_tensor(inputs[0])
+    for key in ["hidden_states", "input", "inputs_embeds"]:
+        if key in kwargs:
+            return _hook_output_tensor(kwargs[key])
+    raise ValueError(f"hook received no tensor inputs; kwargs={sorted(kwargs)}")
+
+
 MEGATRON_TO_HF_SUBMODULE = {
     "input_layernorm": "input_layernorm",
     "self_attention": "self_attn",
@@ -71,13 +80,13 @@ def capture_hf_layer_outputs(
     attention_mask: torch.Tensor,
     *,
     detail_layers: set[int] | None = None,
-) -> tuple[Any, dict[int, torch.Tensor], dict[str, torch.Tensor]]:
+) -> tuple[Any, dict[int, torch.Tensor], dict[str, dict[str, torch.Tensor]]]:
     layers = getattr(getattr(model, "model", None), "layers", None)
     if layers is None:
         raise ValueError("HF model does not expose model.layers")
 
     layer_outputs: dict[int, torch.Tensor] = {}
-    submodule_outputs: dict[str, torch.Tensor] = {}
+    submodule_outputs: dict[str, dict[str, torch.Tensor]] = {}
     handles = []
 
     def make_hook(layer_index: int):
@@ -87,8 +96,11 @@ def capture_hf_layer_outputs(
         return hook
 
     def make_named_hook(name: str):
-        def hook(_module, _inputs, output):
-            submodule_outputs[name] = _hook_output_tensor(output).detach()
+        def hook(_module, inputs, kwargs, output):
+            submodule_outputs[name] = {
+                "input": _hook_input_tensor(inputs, kwargs).detach(),
+                "output": _hook_output_tensor(output).detach(),
+            }
 
         return hook
 
@@ -102,7 +114,7 @@ def capture_hf_layer_outputs(
                 submodule = getattr(layer, hf_submodule_name, None)
                 if submodule is not None:
                     name = f"model.layers.{layer_index}.{hf_submodule_name}"
-                    handles.append(submodule.register_forward_hook(make_named_hook(name)))
+                    handles.append(submodule.register_forward_hook(make_named_hook(name), with_kwargs=True))
 
     try:
         with torch.no_grad():
@@ -147,7 +159,14 @@ def compare_hf_layer_outputs(owner_trace: dict[str, Any], layer_outputs: dict[in
     return rows
 
 
-def compare_hf_submodule_outputs(owner_trace: dict[str, Any], submodule_outputs: dict[str, torch.Tensor]) -> list[dict[str, Any]]:
+def _read_hf_vector(tensor: torch.Tensor, read_index: int) -> torch.Tensor:
+    return tensor[0, read_index, :]
+
+
+def compare_hf_submodule_outputs(
+    owner_trace: dict[str, Any],
+    submodule_outputs: dict[str, dict[str, torch.Tensor]],
+) -> list[dict[str, Any]]:
     rows = []
     read_index = int(owner_trace["read_index"])
     for submodule in owner_trace.get("submodules", []):
@@ -155,15 +174,32 @@ def compare_hf_submodule_outputs(owner_trace: dict[str, Any], submodule_outputs:
         if read_vector is None:
             continue
         hf_name = megatron_to_hf_submodule_name(str(submodule["name"]))
-        hf_output = submodule_outputs[hf_name]
-        hf_hidden = hf_output[0, read_index, :]
+        hf_tensors = submodule_outputs[hf_name]
+        hf_input = hf_tensors["input"]
+        hf_output = hf_tensors["output"]
+        input_error = (
+            tensor_error(submodule["input_read_vector"], _read_hf_vector(hf_input, read_index))
+            if submodule.get("input_read_vector") is not None
+            else {"max_abs_error": None, "mean_abs_error": None}
+        )
+        output_error = tensor_error(
+            submodule.get("output_read_vector", read_vector),
+            _read_hf_vector(hf_output, read_index),
+        )
         rows.append(
             {
                 "megatron_name": submodule["name"],
                 "hf_name": hf_name,
                 "megatron_shape": submodule["shape"],
                 "hf_shape": list(hf_output.shape),
-                **tensor_error(read_vector, hf_hidden),
+                "megatron_input_shape": submodule.get("input_shape"),
+                "hf_input_shape": list(hf_input.shape),
+                "input_max_abs_error": input_error["max_abs_error"],
+                "input_mean_abs_error": input_error["mean_abs_error"],
+                "output_max_abs_error": output_error["max_abs_error"],
+                "output_mean_abs_error": output_error["mean_abs_error"],
+                "max_abs_error": output_error["max_abs_error"],
+                "mean_abs_error": output_error["mean_abs_error"],
             }
         )
     return rows

@@ -63,30 +63,50 @@ def test_compare_hf_submodule_outputs_maps_megatron_names_to_hf_names():
             {
                 "name": "decoder.layers.0.input_layernorm",
                 "shape": [2, 1, 2],
+                "input_read_vector": [1.0, 2.0],
+                "output_read_vector": [1.0, 2.0],
                 "read_vector": [1.0, 2.0],
             },
             {
                 "name": "decoder.layers.0.self_attention",
                 "shape": [2, 1, 2],
+                "input_read_vector": [3.0, 4.0],
+                "output_read_vector": [3.0, 4.0],
                 "read_vector": [3.0, 4.0],
             },
             {
                 "name": "decoder.layers.0.pre_mlp_layernorm",
                 "shape": [2, 1, 2],
+                "input_read_vector": [5.0, 6.0],
+                "output_read_vector": [5.0, 6.0],
                 "read_vector": [5.0, 6.0],
             },
             {
                 "name": "decoder.layers.0.mlp",
                 "shape": [2, 1, 2],
+                "input_read_vector": [7.0, 8.0],
+                "output_read_vector": [7.0, 8.0],
                 "read_vector": [7.0, 8.0],
             },
         ],
     }
     submodule_outputs = {
-        "model.layers.0.input_layernorm": torch.tensor([[[0.0, 0.0], [1.25, 2.0]]]),
-        "model.layers.0.self_attn": torch.tensor([[[0.0, 0.0], [3.5, 4.5]]]),
-        "model.layers.0.post_attention_layernorm": torch.tensor([[[0.0, 0.0], [5.0, 6.75]]]),
-        "model.layers.0.mlp": torch.tensor([[[0.0, 0.0], [7.0, 9.0]]]),
+        "model.layers.0.input_layernorm": {
+            "input": torch.tensor([[[0.0, 0.0], [0.75, 2.0]]]),
+            "output": torch.tensor([[[0.0, 0.0], [1.25, 2.0]]]),
+        },
+        "model.layers.0.self_attn": {
+            "input": torch.tensor([[[0.0, 0.0], [2.5, 4.0]]]),
+            "output": torch.tensor([[[0.0, 0.0], [3.5, 4.5]]]),
+        },
+        "model.layers.0.post_attention_layernorm": {
+            "input": torch.tensor([[[0.0, 0.0], [4.0, 6.0]]]),
+            "output": torch.tensor([[[0.0, 0.0], [5.0, 6.75]]]),
+        },
+        "model.layers.0.mlp": {
+            "input": torch.tensor([[[0.0, 0.0], [6.0, 8.0]]]),
+            "output": torch.tensor([[[0.0, 0.0], [7.0, 9.0]]]),
+        },
     }
 
     rows = compare_hf_submodule_outputs(owner_trace, submodule_outputs)
@@ -98,4 +118,6 @@ def test_compare_hf_submodule_outputs_maps_megatron_names_to_hf_names():
         "model.layers.0.mlp",
     ]
     assert rows[0]["max_abs_error"] == 0.25
+    assert rows[0]["input_max_abs_error"] == 0.25
+    assert rows[0]["output_max_abs_error"] == 0.25
     assert rows[-1]["mean_abs_error"] == 0.5

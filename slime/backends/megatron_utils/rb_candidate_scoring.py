@@ -211,6 +211,12 @@ def _hook_output_tensor(output):
     return output if hasattr(output, "detach") else None
 
 
+def _hook_input_tensor(inputs):
+    if not inputs:
+        return None
+    return _hook_output_tensor(inputs[0])
+
+
 def _read_hidden_vector(
     tensor: torch.Tensor,
     read_position: int,
@@ -309,26 +315,47 @@ def trace_candidates_with_causal_prefix_probe_shape(
         captured_submodules = []
         handles = []
 
-        def make_hook(name, capture):
-            def hook(_module, _inputs, output):
-                tensor = _hook_output_tensor(output)
-                if tensor is None:
+        def read_tensor(tensor):
+            if tensor is None:
+                return None, None, None
+            vector, read_metadata = _read_hidden_vector(
+                tensor,
+                read_position,
+                sequence_length=sequence_length,
+                tp_rank=tp_rank,
+                tp_size=tp_size,
+            )
+            return (
+                list(tensor.shape),
+                read_metadata,
+                vector.float().detach().cpu().tolist() if vector is not None else None,
+            )
+
+        def make_hook(name, capture, *, include_input=False):
+            def hook(_module, inputs, output):
+                output_tensor = _hook_output_tensor(output)
+                if output_tensor is None:
                     return
-                vector, read_metadata = _read_hidden_vector(
-                    tensor,
-                    read_position,
-                    sequence_length=sequence_length,
-                    tp_rank=tp_rank,
-                    tp_size=tp_size,
-                )
-                capture.append(
-                    {
-                        "name": name,
-                        "shape": list(tensor.shape),
-                        "read_metadata": read_metadata,
-                        "read_vector": vector.float().detach().cpu().tolist() if vector is not None else None,
-                    }
-                )
+                output_shape, output_metadata, output_vector = read_tensor(output_tensor)
+                row = {
+                    "name": name,
+                    "shape": output_shape,
+                    "read_metadata": output_metadata,
+                    "read_vector": output_vector,
+                }
+                if include_input:
+                    input_shape, input_metadata, input_vector = read_tensor(_hook_input_tensor(inputs))
+                    row.update(
+                        {
+                            "input_shape": input_shape,
+                            "input_read_metadata": input_metadata,
+                            "input_read_vector": input_vector,
+                            "output_shape": output_shape,
+                            "output_read_metadata": output_metadata,
+                            "output_read_vector": output_vector,
+                        }
+                    )
+                capture.append(row)
 
             return hook
 
@@ -340,7 +367,7 @@ def trace_candidates_with_causal_prefix_probe_shape(
         for name, module in _module_trace_submodules(layer_entries, detail_layer_indices):
             register_forward_hook = getattr(module, "register_forward_hook", None)
             if register_forward_hook is not None:
-                handles.append(register_forward_hook(make_hook(name, captured_submodules)))
+                handles.append(register_forward_hook(make_hook(name, captured_submodules, include_input=True)))
 
         try:
             with torch.no_grad():

@@ -398,7 +398,11 @@ def test_trace_candidates_with_causal_prefix_probe_shape_returns_layer_vectors()
         "layers.0.pre_mlp_layernorm",
         "layers.0.mlp",
     ]
+    assert traces[0]["submodules"][0]["input_read_vector"] == [999.0]
+    assert traces[0]["submodules"][0]["output_read_vector"] == [1000.0]
     assert traces[0]["submodules"][0]["read_vector"] == [1000.0]
+    assert traces[0]["submodules"][-1]["input_read_vector"] == [1005.0]
+    assert traces[0]["submodules"][-1]["output_read_vector"] == [1009.0]
     assert traces[0]["submodules"][-1]["read_vector"] == [1009.0]
 
 
