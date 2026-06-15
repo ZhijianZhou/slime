@@ -198,6 +198,49 @@ Plan A tree-mask is **not** the current route. It remains in this document as hi
 
   Result 2026-06-15: no offline RB-advantage production run was requested after the SGLang-native Phase 2/3 gate passed, so no additional scoring job was launched. PPO/training-loop code was not modified in this phase. The reusable offline artifacts remain the deterministic SGLang-native candidate/RB comparison under `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`; a future offline analysis can consume those JSONL/summary files or rerun the documented deterministic command with a larger descriptor set.
 
+- [ ] **B' Phase 5: Zero-error acceleration ceiling plan.**
+  - Purpose: find the highest speedup available while preserving the current deterministic SGLang-native exactness (`candidate max_abs_error=0.0`, `RB max_abs_error=0.0`) against the naive served `/v1/score` baseline.
+  - Baseline to preserve: `/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/critics/qwen3_4b/rb_sglang_cache_baseline/iter29_causal_prefix_probe_128_deterministic`, fixed descriptor set `32` positions / `128` candidates, deterministic scorer, candidate-only `58.5609s -> 8.4342s` (`6.9433x`), cache-only `9.2132s -> 8.4342s` (`1.0924x`), and full candidate+base estimate `59.6752s -> 9.5485s` (`6.2497x`, using `base_seconds=1.1143`).
+  - Hard invariant for every step below: do not accept a speedup if either candidate or assembled RB comparison has nonzero error. Non-deterministic fast mode is a separate accuracy/throughput tradeoff and is out of scope for this zero-error ceiling pass.
+
+  Sequential implementation plan, not executed yet:
+
+  1. **Measurement hygiene and full-RB timing.**
+     - Extend `examples/critic/rb_sglang_cache_baseline.py` summary with explicit `full_naive_seconds = naive_seconds + base_seconds`, `full_grouped_cache_seconds = grouped_cache_seconds + base_seconds`, and `full_speedup = full_naive_seconds / full_grouped_cache_seconds`.
+     - Add repeat support, e.g. `--repeat 3`, writing per-repeat JSONL plus median/min timing fields. Keep one scorer process warm across repeats.
+     - Tests: add unit coverage that summary math reports candidate-only and full-RB speedups separately; no GPU needed.
+     - First experiment after implementation: rerun the current deterministic descriptor set unchanged to establish the no-error timing confidence interval.
+
+  2. **Request ordering ceiling.**
+     - Add request-order modes to the baseline client: `as_loaded`, `sample_position_asc`, and `sample_position_desc`.
+     - Expected best zero-error mode is `sample_position_asc`: for each trajectory, submit increasing response positions so Radix cache can reuse growing prefixes while they are hot.
+     - Gate: all order modes must compare exactly against deterministic naive rows; report candidate-only, cache-only, and full-RB timing. Keep the fastest exact mode as the new default.
+
+  3. **HTTP/client overhead ceiling.**
+     - Replace one-shot `requests.post(...)` calls with a persistent `requests.Session` path behind a flag, without changing request JSON shape.
+     - Add an optional bounded-concurrency client mode only after the session mode passes exact parity. Start with deterministic-preserving conservative settings: concurrency `1,2,4`, same ordered request list, and no cache flush during grouped-cache timing.
+     - Gate: if concurrency changes any candidate/RB value, disable that concurrency for zero-error mode. If it preserves exactness, record wall time and pick the fastest exact concurrency.
+
+  4. **Top-m amortization ceiling.**
+     - Run the same deterministic benchmark at `topm=4`, `topm=8`, and `topm=10` using the rollout's stored top-10. Keep the same number of response positions for the first pass.
+     - Report candidate throughput (`candidates/sec`), request count, and full-RB speedup. The request-reduction upper bound should scale roughly with `m`, but SGLang item-batch compute may become the bottleneck.
+     - Gate: exact candidate/RB parity for every `topm`; if top-10 remains exact, it becomes the recommended production scoring shape because it increases candidate coverage without increasing position-level request count.
+
+  5. **Base-value reuse ceiling.**
+     - Add an accounting mode that checks whether `V(s_t)` can be reused from already scored sampled-token candidates at adjacent selected positions. Exact reuse is allowed only when `(sample_index, response_index - 1, sampled_token)` was scored in the same deterministic run and the key maps to the same token sequence ending at `s_t`.
+     - Keep the current separate base request as fallback for all misses; never approximate missing base values.
+     - Report base reuse hit rate, saved base requests, full-RB timing, and exact RB parity. This step targets the current `base_seconds=1.1143` tail, so expected absolute gain is bounded but useful for large position counts.
+
+  6. **Server capacity sweep under deterministic exactness.**
+     - Sweep only deterministic-safe serving parameters: `--max-running-requests`, `--mem-fraction-static`, and client chunk size. Keep `--enable-deterministic-inference` fixed.
+     - For each configuration, run the fastest exact client/order/topm settings from steps 1-5 and record max_total_num_tokens, OOM/hang status, candidate/RB parity, candidate-only speedup, cache-only speedup, and full-RB speedup.
+     - Stop the sweep when two larger settings fail to improve median full-RB speed by at least `5%` or when memory pressure/OOM appears.
+
+  7. **Ceiling report and recommendation.**
+     - Write a compact table in this plan with the best exact configuration from each step: descriptor count, topm, requests, candidate seconds, base seconds, full seconds, speedups, and parity fields.
+     - Declare the current zero-error acceleration ceiling as the fastest configuration with `candidate max_abs_error=0.0` and `RB max_abs_error=0.0`.
+     - Do not change live training, weight sync, or advantage injection in this phase.
+
 - [ ] **B' Optional Live Extension: add only after offline parity and batching pass.**
   - Add critic-to-scorer weight synchronization.
   - Add RB D2 advantage injection behind an on/off config.
