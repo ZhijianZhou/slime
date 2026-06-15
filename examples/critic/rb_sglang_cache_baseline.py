@@ -62,10 +62,23 @@ def build_base_score_requests(grouped_requests: list[dict[str, Any]]) -> list[di
     return requests_payload
 
 
-def score_requests(endpoint: str, requests_payload: list[dict[str, Any]], *, timeout: float) -> list[dict[str, Any]]:
+def flush_score_cache(endpoint: str, *, timeout: float) -> None:
+    response = requests.post(endpoint.rstrip("/") + "/flush_cache", timeout=timeout)
+    response.raise_for_status()
+
+
+def score_requests(
+    endpoint: str,
+    requests_payload: list[dict[str, Any]],
+    *,
+    timeout: float,
+    flush_before_each: bool = False,
+) -> list[dict[str, Any]]:
     rows = []
     url = endpoint.rstrip("/") + "/v1/score"
     for request_payload in requests_payload:
+        if flush_before_each:
+            flush_score_cache(endpoint, timeout=timeout)
         response = requests.post(
             url,
             json={
@@ -254,27 +267,52 @@ def main() -> None:
     naive_seconds = time.perf_counter() - start
 
     start = time.perf_counter()
-    grouped_rows = score_requests(args.endpoint, grouped_requests, timeout=args.timeout)
-    grouped_seconds = time.perf_counter() - start
+    grouped_flush_rows = score_requests(
+        args.endpoint,
+        grouped_requests,
+        timeout=args.timeout,
+        flush_before_each=True,
+    )
+    grouped_flush_seconds = time.perf_counter() - start
+
+    flush_score_cache(args.endpoint, timeout=args.timeout)
+    start = time.perf_counter()
+    grouped_cache_rows = score_requests(args.endpoint, grouped_requests, timeout=args.timeout)
+    grouped_cache_seconds = time.perf_counter() - start
 
     start = time.perf_counter()
     base_rows = score_requests(args.endpoint, base_requests, timeout=args.timeout)
     base_seconds = time.perf_counter() - start
 
-    candidate_compare_rows, candidate_compare_summary = compare_scored_rows(
+    single_item_candidate_compare_rows, single_item_candidate_compare_summary = compare_scored_rows(
         naive_rows,
-        grouped_rows,
-        left_name="naive",
-        right_name="grouped",
+        grouped_cache_rows,
+        left_name="single_item",
+        right_name="grouped_cache",
+        atol=args.atol,
+    )
+    cache_candidate_compare_rows, cache_candidate_compare_summary = compare_scored_rows(
+        grouped_flush_rows,
+        grouped_cache_rows,
+        left_name="grouped_flush",
+        right_name="grouped_cache",
         atol=args.atol,
     )
     naive_rb_rows = compute_rb_values(samples, naive_rows, base_rows)
-    grouped_rb_rows = compute_rb_values(samples, grouped_rows, base_rows)
-    rb_compare_rows, rb_compare_summary = compare_rb_rows(
+    grouped_flush_rb_rows = compute_rb_values(samples, grouped_flush_rows, base_rows)
+    grouped_cache_rb_rows = compute_rb_values(samples, grouped_cache_rows, base_rows)
+    single_item_rb_compare_rows, single_item_rb_compare_summary = compare_rb_rows(
         naive_rb_rows,
-        grouped_rb_rows,
-        left_name="naive",
-        right_name="grouped",
+        grouped_cache_rb_rows,
+        left_name="single_item",
+        right_name="grouped_cache",
+        atol=args.atol,
+    )
+    cache_rb_compare_rows, cache_rb_compare_summary = compare_rb_rows(
+        grouped_flush_rb_rows,
+        grouped_cache_rb_rows,
+        left_name="grouped_flush",
+        right_name="grouped_cache",
         atol=args.atol,
     )
 
@@ -286,24 +324,35 @@ def main() -> None:
         "num_candidates": len(naive_rows),
         "num_positions": len(base_rows),
         "naive_num_requests": len(naive_requests),
-        "grouped_num_requests": len(grouped_requests),
+        "grouped_flush_num_requests": len(grouped_requests),
+        "grouped_cache_num_requests": len(grouped_requests),
         "base_num_requests": len(base_requests),
         "naive_seconds": naive_seconds,
-        "grouped_seconds": grouped_seconds,
+        "grouped_flush_seconds": grouped_flush_seconds,
+        "grouped_cache_seconds": grouped_cache_seconds,
         "base_seconds": base_seconds,
-        "candidate_speedup": naive_seconds / grouped_seconds if grouped_seconds > 0 else None,
+        "single_item_speedup": naive_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None,
+        "cache_speedup": (
+            grouped_flush_seconds / grouped_cache_seconds if grouped_cache_seconds > 0 else None
+        ),
         "request_reduction": len(naive_requests) / len(grouped_requests) if grouped_requests else None,
-        "candidate_compare": candidate_compare_summary,
-        "rb_compare": rb_compare_summary,
+        "single_item_candidate_compare": single_item_candidate_compare_summary,
+        "cache_candidate_compare": cache_candidate_compare_summary,
+        "single_item_rb_compare": single_item_rb_compare_summary,
+        "cache_rb_compare": cache_rb_compare_summary,
     }
 
     _write_jsonl(output_dir / "naive_candidate_values.jsonl", naive_rows)
-    _write_jsonl(output_dir / "grouped_candidate_values.jsonl", grouped_rows)
+    _write_jsonl(output_dir / "grouped_flush_candidate_values.jsonl", grouped_flush_rows)
+    _write_jsonl(output_dir / "grouped_cache_candidate_values.jsonl", grouped_cache_rows)
     _write_jsonl(output_dir / "base_values.jsonl", base_rows)
     _write_jsonl(output_dir / "naive_rb_values.jsonl", naive_rb_rows)
-    _write_jsonl(output_dir / "grouped_rb_values.jsonl", grouped_rb_rows)
-    _write_jsonl(output_dir / "candidate_compare.jsonl", candidate_compare_rows)
-    _write_jsonl(output_dir / "rb_compare.jsonl", rb_compare_rows)
+    _write_jsonl(output_dir / "grouped_flush_rb_values.jsonl", grouped_flush_rb_rows)
+    _write_jsonl(output_dir / "grouped_cache_rb_values.jsonl", grouped_cache_rb_rows)
+    _write_jsonl(output_dir / "single_item_candidate_compare.jsonl", single_item_candidate_compare_rows)
+    _write_jsonl(output_dir / "cache_candidate_compare.jsonl", cache_candidate_compare_rows)
+    _write_jsonl(output_dir / "single_item_rb_compare.jsonl", single_item_rb_compare_rows)
+    _write_jsonl(output_dir / "cache_rb_compare.jsonl", cache_rb_compare_rows)
     (output_dir / "rb_sglang_cache_baseline_summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
