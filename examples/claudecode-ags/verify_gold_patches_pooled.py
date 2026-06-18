@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import os
 import re
@@ -37,14 +38,31 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from examples.coding_agent_rl.swebench_eval import grade_swebench_eval
-from swebench_eval_cmd import _b64, build_eval_cmd, eval_cmd_from_swebench_metadata
+from swebench_eval_cmd import _b64, build_eval_cmd, eval_cmd_from_swebench_metadata, official_eval_cmd
 
 ROOT = Path("/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/Merge")
 DEFAULT_ENV = ROOT / "slime/examples/coding_agent_rl/.env"
 DEFAULT_DATA = ROOT / "slime_ours/examples/cc/cc_swe493.eval_le300_max.official.jsonl"
+DEFAULT_SWEREBENCH_V2_REF = Path(
+    "/mnt/fsx-c/youtu-agent/zhijianzhou/Reasearch/Youtu-Training/SWE/ref/SWE-rebench-V2"
+)
 SWESMITH_PREFIXES = ("swe_smith",)
+SWEREBENCH_V2_SOURCES = {"swerebenchv2", "swe_rebench_v2", "swerebench_v2", "swe-rebench-v2"}
 EVAL_OUTPUT_TAIL_CHARS = 4096
 DEFAULT_CLEANUP_TIMEOUT_SEC = int(os.environ.get("SWE_SANDBOX_CLEANUP_TIMEOUT_SEC", "60"))
+_TIMING_NORMALIZE_RES = [
+    re.compile(r"\s*\[\s*\d+(?:\.\d+)?\s*(?:ms|s)\s*\]\s*$", re.IGNORECASE),
+    re.compile(r"\s+in\s+\d+(?:\.\d+)?\s+(?:msec|sec)\b", re.IGNORECASE),
+    re.compile(r"\s*\(\s*\d+(?:\.\d+)?\s*(?:ms|s)\s*\)\s*$", re.IGNORECASE),
+]
+_ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+_PYTEST_NODEID_FIRST_STATUS_RE = re.compile(
+    r"^(?P<test>\S+::\S+)\s+(?P<status>PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?:\s|\[|$)"
+)
+_PYTEST_STATUS_FIRST_STATUS_RE = re.compile(
+    r"^(?P<status>PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+(?P<test>\S+::\S+)(?:\s|$)"
+)
+_JS_TOTAL_SUCCESS_RE = re.compile(r"\bTOTAL:\s*(\d+)\s+SUCCESS\b", re.IGNORECASE)
 
 
 def _json_loads_maybe(value: Any) -> Any:
@@ -61,11 +79,246 @@ def _parse_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _normalize_official_test_name(name: str) -> str:
+    for pattern in _TIMING_NORMALIZE_RES:
+        name = pattern.sub("", name)
+    return name.strip()
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def _parse_pytest_verbose_status(log: str) -> dict[str, str]:
+    status_map: dict[str, str] = {}
+    for raw_line in log.splitlines():
+        line = _strip_ansi(raw_line).strip()
+        match = _PYTEST_NODEID_FIRST_STATUS_RE.match(line) or _PYTEST_STATUS_FIRST_STATUS_RE.match(line)
+        if match:
+            status_map[match.group("test")] = match.group("status")
+    return status_map
+
+
+def _pytest_space_truncated_nodeid(test_id: str) -> str:
+    if "::" not in test_id:
+        return ""
+    last_node_sep = test_id.rfind("::")
+    param_start = test_id.find("[", last_node_sep)
+    if param_start <= last_node_sep or not test_id.endswith("]"):
+        return ""
+    param_id = test_id[param_start + 1 : -1]
+    if not any(ch.isspace() for ch in param_id):
+        return ""
+    if param_id and param_id[0].isspace():
+        return test_id[: param_start + 1]
+    tokens = param_id.split(None, 1)
+    if not tokens:
+        return ""
+    first_token = tokens[0]
+    return f"{test_id[:param_start + 1]}{first_token}"
+
+
+def _pytest_passed_summary_count(log: str) -> int:
+    for raw_line in reversed(log.splitlines()):
+        line = _strip_ansi(raw_line).strip()
+        match = re.search(r"=+\s*(\d+)\s+passed\b([^=]*)\bin\s+[\d.]+s(?:\s+\([^)]+\))?\s*=+", line)
+        if not match:
+            continue
+        tail = match.group(2).lower()
+        if any(word in tail for word in ("failed", "error", "skipped", "xfailed", "xpassed")):
+            continue
+        return int(match.group(1))
+    return 0
+
+
+def _js_total_success_summary_count(log: str) -> int:
+    count = 0
+    for match in _JS_TOTAL_SUCCESS_RE.finditer(_strip_ansi(log)):
+        count = int(match.group(1))
+    return count
+
+
+def _swerebench_log_parsers_module():
+    root = Path(os.environ.get("SWEREBENCH_V2_REF", str(DEFAULT_SWEREBENCH_V2_REF)))
+    for path in (root, root / "lib"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    return importlib.import_module("agent.log_parsers")
+
+
+def _official_parser(log_parser: str):
+    if not log_parser:
+        return None
+    try:
+        log_parsers = _swerebench_log_parsers_module()
+    except Exception:
+        return None
+    parser = getattr(log_parsers, "NAME_TO_PARSER", {}).get(log_parser)
+    if parser is None:
+        parser = getattr(log_parsers, log_parser, None)
+    return parser
+
+
+def grade_official_eval(
+    *,
+    log_parser: str,
+    fail_to_pass: list[str],
+    pass_to_pass: list[str],
+    stdout: str,
+    stderr: str,
+) -> dict[str, Any] | None:
+    parser = _official_parser(log_parser)
+    if parser is None:
+        return None
+    parser_log = "\n".join([stdout or "", stderr or ""])
+    status_map = parser(parser_log)
+    if log_parser.startswith("parse_log_pytest"):
+        status_map = {**status_map, **_parse_pytest_verbose_status(parser_log)}
+    normalized_status_map = {
+        _normalize_official_test_name(str(name)): str(status)
+        for name, status in status_map.items()
+    }
+    f2p = [_normalize_official_test_name(str(x)) for x in fail_to_pass]
+    p2p = [_normalize_official_test_name(str(x)) for x in pass_to_pass]
+    passed_statuses = {"PASSED", "XFAIL"}
+    target_tests = set(f2p) | set(p2p)
+
+    def _target_status(test_id: str) -> str | None:
+        status = normalized_status_map.get(test_id)
+        if status is not None:
+            return status
+        truncated = _pytest_space_truncated_nodeid(test_id)
+        if truncated:
+            status = normalized_status_map.get(truncated)
+            if status is not None:
+                return status
+        if test_id.endswith(":"):
+            matching_statuses = [
+                status
+                for name, status in normalized_status_map.items()
+                if name != test_id and name.startswith(test_id)
+            ]
+            if matching_statuses:
+                bad_statuses = [status for status in matching_statuses if status not in passed_statuses]
+                return bad_statuses[0] if bad_statuses else "PASSED"
+        return None
+
+    target_bad_status_seen = any(
+        (status := _target_status(test_id)) is not None and status not in passed_statuses
+        for test_id in target_tests
+    )
+    summary_passed_count = _pytest_passed_summary_count(parser_log) if log_parser.startswith("parse_log_pytest") else 0
+    js_total_success_count = _js_total_success_summary_count(parser_log) if log_parser.startswith("parse_log_js") else 0
+    parser_bad_status_seen = any(status not in passed_statuses for status in normalized_status_map.values())
+    can_trust_all_passed_summary = (
+        summary_passed_count >= len(f2p) + len(p2p)
+        and not target_bad_status_seen
+    ) or (
+        js_total_success_count > 0
+        and not target_bad_status_seen
+        and not parser_bad_status_seen
+    )
+
+    def _test_passed(test_id: str) -> bool:
+        status = _target_status(test_id)
+        return status in passed_statuses or (status is None and can_trust_all_passed_summary)
+
+    f2p_passed = [test_id for test_id in f2p if _test_passed(test_id)]
+    p2p_failed = [test_id for test_id in p2p if not _test_passed(test_id)]
+    resolved = len(f2p_passed) == len(f2p) and not p2p_failed
+    return {
+        "resolved": resolved,
+        "reward": 1.0 if resolved else 0.0,
+        "parser": log_parser,
+        "status_map": normalized_status_map,
+        "pytest_passed_summary_count": summary_passed_count,
+        "js_total_success_summary_count": js_total_success_count,
+        "trusted_all_passed_summary": can_trust_all_passed_summary,
+        "official_tests_status": {
+            "FAIL_TO_PASS": {
+                "success": f2p_passed,
+                "failure": [test_id for test_id in f2p if test_id not in f2p_passed],
+                "total": len(f2p),
+            },
+            "PASS_TO_PASS": {
+                "success": [test_id for test_id in p2p if test_id not in p2p_failed],
+                "failure": p2p_failed,
+                "total": len(p2p),
+            },
+        },
+    }
+
+
+def _is_swerebench_v2_source(value: Any) -> bool:
+    return str(value or "").strip().lower() in SWEREBENCH_V2_SOURCES
+
+
 def _tail_text(value: Any, *, limit: int = EVAL_OUTPUT_TAIL_CHARS) -> str:
     text = str(value or "")
     if len(text) <= limit:
         return text
     return text[-limit:]
+
+
+async def _apply_gold_patch_with_diagnostics(
+    ev: Any,
+    rollout_sandbox: Any,
+    workdir: str,
+    diff_text: str,
+) -> tuple[bool, str, str]:
+    if not hasattr(ev, "write_file") or not hasattr(ev, "exec"):
+        applied = await rollout_sandbox._apply_diff(ev, workdir, diff_text)
+        return bool(applied), "", ""
+
+    patch_path = "/workspace/__cagent_patch__.diff"
+    await ev.write_file(patch_path, diff_text, user="agent")
+    last_out = ""
+    last_err = ""
+    for cmd in [
+        f"cd {shlex.quote(workdir)} && git apply --3way --ignore-space-change --ignore-whitespace --whitespace=nowarn {patch_path}",
+        f"cd {shlex.quote(workdir)} && git apply --ignore-space-change --ignore-whitespace --whitespace=nowarn {patch_path}",
+        f"cd {shlex.quote(workdir)} && patch -p1 --no-backup-if-mismatch < {patch_path}",
+    ]:
+        ec, out, err = await ev.exec(cmd, user="agent", check=False, timeout=120)
+        last_out = out or ""
+        last_err = err or ""
+        if ec == 0:
+            return True, last_out, last_err
+    if "different line endings" in f"{last_out}\n{last_err}".lower():
+        reset_cmd = f"cd {shlex.quote(workdir)} && git reset --hard && git clean -fd"
+        await ev.exec(reset_cmd, user="agent", check=False, timeout=120)
+        normalize_cmd = (
+            f"cd {shlex.quote(workdir)} && "
+            "python - <<'PY'\n"
+            "from pathlib import Path\n"
+            "for path in Path('.').rglob('*'):\n"
+            "    if not path.is_file() or '.git' in path.parts:\n"
+            "        continue\n"
+            "    try:\n"
+            "        data = path.read_bytes()\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    if b'\\0' in data or (b'\\r' not in data):\n"
+            "        continue\n"
+            "    try:\n"
+            "        data.decode('utf-8')\n"
+            "    except UnicodeDecodeError:\n"
+            "        continue\n"
+            "    path.write_bytes(data.replace(b'\\r\\n', b'\\n').replace(b'\\r', b'\\n'))\n"
+            "PY"
+        )
+        await ev.exec(normalize_cmd, user="agent", check=False, timeout=120)
+        for cmd in [
+            f"cd {shlex.quote(workdir)} && git apply --3way --ignore-space-change --ignore-whitespace --whitespace=nowarn {patch_path}",
+            f"cd {shlex.quote(workdir)} && git apply --ignore-space-change --ignore-whitespace --whitespace=nowarn {patch_path}",
+            f"cd {shlex.quote(workdir)} && patch -p1 --no-backup-if-mismatch < {patch_path}",
+        ]:
+            ec, out, err = await ev.exec(cmd, user="agent", check=False, timeout=120)
+            last_out = out or ""
+            last_err = err or ""
+            if ec == 0:
+                return True, last_out, last_err
+    return False, last_out, last_err
 
 
 def is_swesmith_data_source(data_source: str) -> bool:
@@ -345,6 +598,7 @@ def build_eval_jobs(
         for pos, row in enumerate(rows):
             md = row.get("metadata") or {}
             swebench = md.get("swebench") or {}
+            official_eval = dict(md.get("official_eval") or {})
             gold_patch, source_data_source = extract_gold_patch(
                 row,
                 source_parquet=source_parquet,
@@ -356,6 +610,9 @@ def build_eval_jobs(
                 or (md.get("cc_source") or {}).get("data_source")
                 or ""
             )
+            if official_eval and _is_swerebench_v2_source(data_source):
+                official_eval.setdefault("install_in_eval", False)
+                official_eval.setdefault("run_user", "root")
             eval_patch = gold_patch
             swe_smith_bug_patch = str(md.get("swe_smith_bug_patch") or "")
             if swe_smith_bug_patch:
@@ -373,9 +630,12 @@ def build_eval_jobs(
                 "image": md.get("image") or "",
                 "workdir": md.get("workdir") or "",
                 "language": md.get("language") or swebench.get("language") or "",
-                "eval_cmd": eval_cmd_from_swebench_metadata(swebench, md.get("eval_cmd") or ""),
+                "eval_cmd": official_eval_cmd(official_eval)
+                or eval_cmd_from_swebench_metadata(swebench, md.get("eval_cmd") or ""),
+                "eval_user": str(official_eval.get("run_user") or "agent"),
                 "swepro": md.get("swepro"),
                 "pre_commands": md.get("pre_commands") or None,
+                "official_eval": official_eval,
                 "fail_to_pass": [str(x) for x in _parse_list(swebench.get("fail_to_pass", []))],
                 "pass_to_pass": [str(x) for x in _parse_list(swebench.get("pass_to_pass", []))],
                 "gold_patch": eval_patch,
@@ -645,10 +905,18 @@ async def _run_gold_eval_in_sandbox(
             return result
 
     apply_t0 = time.monotonic()
-    applied = await rollout_sandbox._apply_diff(ev, job["workdir"], job["gold_patch"])
+    applied, apply_out, apply_err = await _apply_gold_patch_with_diagnostics(
+        ev,
+        rollout_sandbox,
+        job["workdir"],
+        job["gold_patch"],
+    )
     result["apply_elapsed_sec"] = time.monotonic() - apply_t0
     result["applied_cleanly"] = bool(applied)
     if not applied:
+        result["test_error"] = "gold patch did not apply"
+        result["test_stdout_tail"] = _tail_text(apply_out)
+        result["test_stderr_tail"] = _tail_text(apply_err)
         return result
 
     eval_t0 = time.monotonic()
@@ -667,20 +935,32 @@ async def _run_gold_eval_in_sandbox(
             job["eval_cmd"],
             timeout_sec,
             language=job.get("language") or "",
+            run_user=job.get("eval_user") or "agent",
         )
         reward, solved = eval_result[:2]
         if len(eval_result) >= 3:
             result["test_stdout_tail"] = _tail_text(eval_result[2])
         if len(eval_result) >= 4:
             result["test_stderr_tail"] = _tail_text(eval_result[3])
-        grade = grade_swebench_eval(
-            repo=str(job.get("repo") or ""),
-            instance_id=str(job.get("instance_id") or ""),
+        stdout = str(eval_result[2] if len(eval_result) >= 3 else "")
+        stderr = str(eval_result[3] if len(eval_result) >= 4 else "")
+        official_eval = job.get("official_eval") or {}
+        grade = grade_official_eval(
+            log_parser=str(official_eval.get("log_parser") or ""),
             fail_to_pass=[str(x) for x in job.get("fail_to_pass") or []],
             pass_to_pass=[str(x) for x in job.get("pass_to_pass") or []],
-            stdout=str(eval_result[2] if len(eval_result) >= 3 else ""),
-            stderr=str(eval_result[3] if len(eval_result) >= 4 else ""),
+            stdout=stdout,
+            stderr=stderr,
         )
+        if grade is None:
+            grade = grade_swebench_eval(
+                repo=str(job.get("repo") or ""),
+                instance_id=str(job.get("instance_id") or ""),
+                fail_to_pass=[str(x) for x in job.get("fail_to_pass") or []],
+                pass_to_pass=[str(x) for x in job.get("pass_to_pass") or []],
+                stdout=stdout,
+                stderr=stderr,
+            )
     result["eval_script_elapsed_sec"] = time.monotonic() - eval_t0
     grade_t0 = time.monotonic()
     if grade is not None:

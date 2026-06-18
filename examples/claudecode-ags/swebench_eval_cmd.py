@@ -80,7 +80,7 @@ def _test_directives_from_patch(test_patch: str, *, repo: str) -> list[str]:
     if repo == "python/mypy":
         cases = re.findall(r"\[case ([^\]]+)\]", test_patch)
         if cases:
-            return ['"' + " or ".join(cases) + '"']
+            return ["mypy/test/testcheck.py", "-k", " or ".join(cases)]
 
     directives = [
         path for path in _modified_files(test_patch) if not any(path.endswith(ext) for ext in _NON_TEST_EXTS)
@@ -118,6 +118,14 @@ def _looks_like_pytest_directive(test_id: str) -> bool:
 def _normalize_pytest_directive(test_id: str) -> str:
     if "::" in test_id and test_id.endswith("[]"):
         return test_id[:-2]
+    if "::" in test_id:
+        param_start = test_id.rfind("[")
+        if param_start > test_id.rfind("::"):
+            if not test_id.endswith("]"):
+                return test_id[:param_start]
+            param_id = test_id[param_start + 1 : -1]
+            if any(ch.isspace() for ch in param_id):
+                return test_id[:param_start]
     return test_id
 
 
@@ -155,6 +163,85 @@ def _spec_commands(value: Any) -> list[str]:
 
 def _spec_pip_install_command(packages: list[str]) -> str:
     return "python -m pip install " + " ".join(shlex.quote(pkg) for pkg in packages)
+
+
+_SAFE_SERVICE_RE = re.compile(r"^service\s+[A-Za-z0-9_.@-]+\s+(?:start|restart)\s*$")
+_UNSAFE_NON_INSTALL_RE = re.compile(
+    r"\b(?:apt-get|apt|yum|dnf|apk|pip|pip3|npm|yarn|pnpm|composer|bundle|gem|go\s+mod\s+download)\b"
+)
+_SAFE_JULIA_PKG_FUNCS = {"add", "develop", "instantiate"}
+
+
+def _safe_export_prefix(command: str) -> str:
+    parts = [part.strip() for part in command.split("&&")]
+    exports: list[str] = []
+    for part in parts:
+        if not part.startswith("export "):
+            break
+        exports.append(part)
+    return " && ".join(exports)
+
+
+def _is_safe_julia_pkg_setup(command: str) -> bool:
+    if not command.startswith("julia ") or "using Pkg" not in command:
+        return False
+    funcs = set(re.findall(r"\bPkg\.([A-Za-z_]\w*)\s*\(", command))
+    return bool(funcs) and funcs <= _SAFE_JULIA_PKG_FUNCS
+
+
+def _safe_non_install_setup_commands(commands: list[Any]) -> list[str]:
+    safe_prefixes = ("sed ", "sed\t", "mv ", "mv\t", "cp ", "cp\t")
+    safe: list[str] = []
+    for command in commands:
+        command = str(command).strip()
+        if command.startswith("export "):
+            exports = _safe_export_prefix(command)
+            if exports:
+                safe.append(exports)
+            continue
+        if _SAFE_SERVICE_RE.match(command):
+            safe.append(command)
+            continue
+        if _is_safe_julia_pkg_setup(command):
+            safe.append(command)
+            continue
+        if command.startswith(safe_prefixes) and not _UNSAFE_NON_INSTALL_RE.search(command):
+            safe.append(command)
+    return safe
+
+
+def official_eval_cmd(official_eval: dict[str, Any]) -> str:
+    """Build an official eval command used by converter, rollout, and gold verifier."""
+    test_cmd = [str(x) for x in _parse_list(official_eval.get("test_cmd")) if str(x).strip()]
+    if not test_cmd:
+        return ""
+
+    chunks = ["set -e"]
+    f2p_script_b64 = str(official_eval.get("f2p_script_b64") or "")
+    if f2p_script_b64:
+        chunks.append(f"printf %s {shlex.quote(f2p_script_b64)} | base64 -d > test_fail_to_pass.py")
+
+    test_patch_b64 = str(official_eval.get("test_patch_b64") or "")
+    if test_patch_b64:
+        chunks.append(f"printf %s {shlex.quote(test_patch_b64)} | base64 -d > /tmp/swe_test.patch")
+        chunks.append("git apply -v --3way --recount --ignore-space-change --whitespace=nowarn /tmp/swe_test.patch")
+        if str(official_eval.get("run_user") or "").strip() == "root":
+            chunks.append(
+                "if id agent >/dev/null 2>&1; then "
+                "chown -R agent:agent . /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache "
+                "/tmp/slime-config /tmp/slime-cache 2>/dev/null || true; "
+                "chmod -R u+rwX,go+rwX . /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache "
+                "/tmp/slime-config /tmp/slime-cache 2>/dev/null || true; "
+                "fi"
+            )
+
+    install = _parse_list(official_eval.get("install"))
+    if official_eval.get("install_in_eval", True):
+        chunks.extend(str(x) for x in install if str(x).strip())
+    else:
+        chunks.extend(_safe_non_install_setup_commands(install))
+    chunks.extend(test_cmd)
+    return "; ".join(chunks)
 
 
 _SAFE_PRE_INSTALL_PREFIXES = (
