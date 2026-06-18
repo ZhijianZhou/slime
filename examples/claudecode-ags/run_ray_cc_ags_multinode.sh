@@ -51,15 +51,23 @@ if [[ "${SLIME_SKIP_AWS_EFA_FIX:-0}" != "1" ]]; then
         fi
     done
     ldconfig 2>/dev/null || true
-    unset NCCL_MAX_NCHANNELS NCCL_MIN_NCHANNELS NCCL_WORK_FIFO_DEPTH \
+	unset NCCL_MAX_NCHANNELS NCCL_MIN_NCHANNELS NCCL_WORK_FIFO_DEPTH \
           NCCL_CROSS_NIC NCCL_ALGO NCCL_NVLS_ENABLE \
           NCCL_NET_GDR_LEVEL NCCL_PROTO FI_EFA_DEF_AV_SIZE 2>/dev/null || true
-	export NCCL_NET_PLUGIN=ofi
-	export FI_PROVIDER=efa
-	export FI_EFA_USE_DEVICE_RDMA=1
-	export FI_EFA_FORK_SAFE="${FI_EFA_FORK_SAFE:-1}"
-	export MOONCAKE_PROTOCOL="${MOONCAKE_PROTOCOL:-efa}"
-	export SLIME_SGLANG_FLUSH_CACHE_RETRIES="${SLIME_SGLANG_FLUSH_CACHE_RETRIES:-180}"
+    P5EN_EFA_ENV_FILE="${P5EN_EFA_ENV_FILE:-${HERE}/p5en_efa.env}"
+    if [[ -f "${P5EN_EFA_ENV_FILE}" ]]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "${P5EN_EFA_ENV_FILE}"
+        set +a
+    else
+        export NCCL_NET_PLUGIN="${NCCL_NET_PLUGIN:-ofi}"
+        export FI_PROVIDER="${FI_PROVIDER:-efa}"
+        export FI_EFA_USE_DEVICE_RDMA="${FI_EFA_USE_DEVICE_RDMA:-1}"
+        export FI_EFA_FORK_SAFE="${FI_EFA_FORK_SAFE:-1}"
+        export MOONCAKE_PROTOCOL="${MOONCAKE_PROTOCOL:-efa}"
+        export SLIME_SGLANG_FLUSH_CACHE_RETRIES="${SLIME_SGLANG_FLUSH_CACHE_RETRIES:-180}"
+    fi
 	unset PYTORCH_CUDA_ALLOC_CONF
 	export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-^docker,lo,veth}"
 	export LD_LIBRARY_PATH="/opt/amazon/openmpi/lib:/opt/nccl/build/lib:/opt/amazon/efa/lib:/opt/amazon/ofi-nccl/lib/x86_64-linux-gnu:/usr/local/cuda/lib64:/usr/local/lib:/usr/local/lib/python3.12/dist-packages/nvidia/cu13/lib:${LD_LIBRARY_PATH:-}"

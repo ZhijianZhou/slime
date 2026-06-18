@@ -36,8 +36,12 @@ set -x
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 SLIME_DIR="${SLIME_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 CLAUDE_CODE_ENV_HELPER="${CLAUDE_CODE_ENV_HELPER:-${SCRIPT_DIR}/claude_code_env.sh}"
+SWE_AGS_ENV_HELPER="${SWE_AGS_ENV_HELPER:-${SCRIPT_DIR}/swe_ags_env.sh}"
 # shellcheck disable=SC1090
 source "${CLAUDE_CODE_ENV_HELPER}"
+# shellcheck disable=SC1090
+source "${SWE_AGS_ENV_HELPER}"
+load_swe_ags_env
 
 # ============ actor model parallelism ============
 export TP_SIZE="${TP_SIZE:-2}"
@@ -182,6 +186,16 @@ ROLLOUT_ARGS=(
    --save-debug-rollout-data "${RUN_ROOT}/rollout_dumps/rollout_{rollout_id}.pt"
 )
 
+EVAL_ARGS=()
+if [[ -n "${EVAL_PROMPT_DATA:-}" ]]; then
+   EVAL_ARGS=(
+      --eval-interval "${EVAL_INTERVAL:-${SAVE_INTERVAL}}"
+      --eval-prompt-data "${EVAL_PROMPT_NAME:-swebench_verified}" "${EVAL_PROMPT_DATA}"
+      --n-samples-per-eval-prompt "${N_SAMPLES_PER_EVAL_PROMPT:-1}"
+      --eval-max-response-len "${EVAL_MAX_RESPONSE_LEN:-${MAX_GEN_LEN}}"
+   )
+fi
+
 PERF_ARGS=(
    --tensor-model-parallel-size "${TP_SIZE}"
    --sequence-parallel
@@ -276,38 +290,8 @@ export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-${MLP_SOCKET_IFNAME:-eth0}}"
 export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-${MLP_SOCKET_IFNAME:-eth0}}"
 
 # ============ AGS / Claude Code rollout knobs ============
-export SLIME_AGENT_SANDBOX_BACKEND="${SLIME_AGENT_SANDBOX_BACKEND:-ags}"
-export SLIME_AGENT_AGS_ENV_FILE="${SLIME_AGENT_AGS_ENV_FILE:-/mnt/fsx-c/youtu-agent/zhijianzhou/.cos_ags.conf}"
-export SLIME_AGENT_AGS_TOOL_ID="${SLIME_AGENT_AGS_TOOL_ID:-sdt-2zrjzxyl}"
-export SLIME_AGENT_AGS_REGION="${SLIME_AGENT_AGS_REGION:-ap-guangzhou}"
-export SLIME_AGENT_AGS_DOMAIN="${SLIME_AGENT_AGS_DOMAIN:-ap-guangzhou.tencentags.com}"
-export SLIME_AGENT_AGS_ROLE_ARN="${SLIME_AGENT_AGS_ROLE_ARN:-qcs::cam::uin/100034032793:roleName/AGS_cam}"
-export SLIME_AGENT_AGS_HTTP_ENDPOINT="${SLIME_AGENT_AGS_HTTP_ENDPOINT:-ags.tencentcloudapi.com}"
-export SLIME_AGENT_AGS_IMAGE_REGISTRY_TYPE="${SLIME_AGENT_AGS_IMAGE_REGISTRY_TYPE:-enterprise}"
-export SLIME_AGENT_AGS_TIMEOUT="${SLIME_AGENT_AGS_TIMEOUT:-45m}"
-export SLIME_AGENT_AGS_BOOT_TIMEOUT_SEC="${SLIME_AGENT_AGS_BOOT_TIMEOUT_SEC:-600}"
-export SLIME_AGENT_AGS_RUNTIME_TIMEOUT_SEC="${SLIME_AGENT_AGS_RUNTIME_TIMEOUT_SEC:-2700}"
-
-export SWE_TOOLCHAIN_INSTALL_MODE="${SWE_TOOLCHAIN_INSTALL_MODE:-cos}"
-export SWE_AGS_COS_MOUNT="${SWE_AGS_COS_MOUNT:-/mnt/code_agent}"
-export SWE_AGS_NODE_PACKAGE="${SWE_AGS_NODE_PACKAGE:-node-v20.18.1-linux-x64.tar.xz}"
-export SWE_AGS_CC_PREFIX_PACKAGE="${SWE_AGS_CC_PREFIX_PACKAGE:-cc-prefix-2.1.104-linux-x64.tar.gz}"
-export SWE_AGS_NODE_DIR="${SWE_AGS_NODE_DIR:-/opt/node-cos}"
-export SWE_AGS_CC_DIR="${SWE_AGS_CC_DIR:-/opt/cc-cos}"
-export SWE_AGS_TCP_SLOW_START_AFTER_IDLE="${SWE_AGS_TCP_SLOW_START_AFTER_IDLE:-0}"
-
-export SWE_CC_MODEL="${SWE_CC_MODEL:-slime-actor}"
 export SWE_SANDBOX_METADATA_FILE="${SANDBOX_METADATA_FILE}"
-export SWE_SANDBOX_IMAGE_METADATA_KEY="${SWE_SANDBOX_IMAGE_METADATA_KEY:-glm-platform/image}"
-export SWE_TIME_BUDGET_SEC="${SWE_TIME_BUDGET_SEC:-1800}"
-export SWE_EVAL_TIMEOUT_SEC="${SWE_EVAL_TIMEOUT_SEC:-600}"
-export SWE_GENERATE_GUARD_SEC="${SWE_GENERATE_GUARD_SEC:-2700}"
-export SWE_BOOT_CONCURRENCY="${SWE_BOOT_CONCURRENCY:-128}"
-export SWE_BOOT_RETRIES="${SWE_BOOT_RETRIES:-2}"
-export SWE_API_TIMEOUT_MS="${SWE_API_TIMEOUT_MS:-900000}"
 load_claude_code_env
-export SWE_ROLLOUT_TIMELINE="${SWE_ROLLOUT_TIMELINE:-0}"
-export SWE_ROLLOUT_TIMELINE_DIR="${SWE_ROLLOUT_TIMELINE_DIR:-}"
 
 # Prefer ALB/public callback for AGS. If unset, generate.py falls back to
 # SLIME_HEAD_HOST + SHIM_PORT.
@@ -368,12 +352,6 @@ fi
 
 # ============ runtime env propagated to ray workers ============
 export SLIME_DIR
-export FI_EFA_FORK_SAFE="${FI_EFA_FORK_SAFE:-1}"
-export MOONCAKE_PROTOCOL="${MOONCAKE_PROTOCOL:-efa}"
-export FI_HMEM="${FI_HMEM:-cuda}"
-export FI_HMEM_CUDA_USE_DMABUF="${FI_HMEM_CUDA_USE_DMABUF:-1}"
-export FI_HMEM_CUDA_USE_GDRCOPY="${FI_HMEM_CUDA_USE_GDRCOPY:-0}"
-export SLIME_SGLANG_FLUSH_CACHE_RETRIES="${SLIME_SGLANG_FLUSH_CACHE_RETRIES:-180}"
 unset PYTORCH_CUDA_ALLOC_CONF
 RUNTIME_ENV_JSON=$(python3 - <<PY
 import json, os
@@ -421,6 +399,8 @@ keys = (
 )
 keys = list(keys)
 keys.extend(k for k in os.environ.get("CLAUDE_CODE_RUNTIME_ENV_KEYS", "").split(",") if k)
+keys.extend(k for k in os.environ.get("SWE_AGS_RUNTIME_ENV_KEYS", "").split(",") if k)
+keys.extend(k for k in os.environ.get("P5EN_EFA_RUNTIME_ENV_KEYS", "").split(",") if k)
 env = {k: os.environ[k] for k in keys if k in os.environ and os.environ[k] != ""}
 env["TP_SOCKET_IFNAME"] = os.environ["GLOO_SOCKET_IFNAME"]
 env["PYTHONPATH"] = f"/root/Megatron-LM/:{os.environ['SLIME_DIR']}"
@@ -516,6 +496,15 @@ echo "[cc-ags] Mooncake EFA env: MOONCAKE_PROTOCOL=${MOONCAKE_PROTOCOL} FI_HMEM=
 echo "[cc-ags] rollout padding: SLIME_PAD_ROLLOUT_TO_GLOBAL_BATCH=${SLIME_PAD_ROLLOUT_TO_GLOBAL_BATCH:-0}"
 echo "[cc-ags] disagg timeout: transfer=${SGLANG_DISAGGREGATION_TRANSFER_TIMEOUT:-<default>} bootstrap=${SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT:-<default>} waiting=${SGLANG_DISAGGREGATION_WAITING_TIMEOUT:-<default>}"
 echo "PROMPT_DATA=${PROMPT_DATA}"
+if [[ -n "${EVAL_PROMPT_DATA:-}" ]]; then
+  echo "EVAL_PROMPT_DATA=${EVAL_PROMPT_DATA}"
+  echo "EVAL_PROMPT_NAME=${EVAL_PROMPT_NAME:-swebench_verified}"
+  echo "EVAL_INTERVAL=${EVAL_INTERVAL:-${SAVE_INTERVAL}}"
+  echo "N_SAMPLES_PER_EVAL_PROMPT=${N_SAMPLES_PER_EVAL_PROMPT:-1}"
+  echo "EVAL_MAX_RESPONSE_LEN=${EVAL_MAX_RESPONSE_LEN:-${MAX_GEN_LEN}}"
+else
+  echo "EVAL_PROMPT_DATA=<disabled>"
+fi
 echo "SANDBOX_METADATA_FILE=${SANDBOX_METADATA_FILE}"
 echo "SLIME_ADAPTER_PUBLIC_URL=${SLIME_ADAPTER_PUBLIC_URL:-<fallback-to-head-host>}"
 echo "LOG_DIR=${LOG_DIR}"
@@ -529,6 +518,7 @@ ray job submit --address="http://127.0.0.1:8265" \
    "${MODEL_ARGS[@]}" \
    "${CKPT_ARGS[@]}" \
    "${ROLLOUT_ARGS[@]}" \
+   "${EVAL_ARGS[@]}" \
    "${OPTIMIZER_ARGS[@]}" \
    "${WANDB_ARGS[@]}" \
    "${ALGO_ARGS[@]}" \
