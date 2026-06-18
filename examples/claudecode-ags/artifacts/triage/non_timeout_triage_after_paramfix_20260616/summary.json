@@ -1,0 +1,42 @@
+{
+  "scaleswe": {
+    "non_timeout_unresolved": 120,
+    "unresolved_by_category": {
+      "apply_failed": 1,
+      "import_error": 4,
+      "missing_tool_or_path": 2,
+      "other_unresolved": 22,
+      "test_or_runtime_failure": 91
+    }
+  },
+  "swegym": {
+    "non_timeout_unresolved": 1,
+    "unresolved_by_category": {
+      "import_error": 1
+    }
+  },
+  "swerebenchv2": {
+    "non_timeout_unresolved": 153,
+    "unresolved_by_category": {
+      "import_error": 23,
+      "missing_tool_or_path": 8,
+      "other_unresolved": 74,
+      "test_or_runtime_failure": 48
+    }
+  },
+  "swesmith": {
+    "non_timeout_unresolved": 1,
+    "unresolved_by_category": {
+      "test_or_runtime_failure": 1
+    }
+  },
+  "all": {
+    "non_timeout_unresolved": 275,
+    "resolved_by_latest_paramfix_probe": 3,
+    "resolved_instance_ids": [
+      "audreyr_cookiecutter_pr1621",
+      "cloud-custodian_cel-python_pr130",
+      "dpkp_kafka-python_pr1995"
+    ]
+  }
+}

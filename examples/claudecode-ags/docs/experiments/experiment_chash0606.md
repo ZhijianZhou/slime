@@ -739,7 +739,7 @@ retry was created:
 Repo copy:
 
 ```text
-examples/claudecode-ags/rl.claudecode-ags.qwen35b-a3b.32gpu.colocate.gold0604-chash0606-nopd-efa0606.yaml
+examples/claudecode-ags/yaml/rl.claudecode-ags.qwen35b-a3b.32gpu.colocate.gold0604-chash0606-nopd-efa0606.yaml
 ```
 
 Identifiers:

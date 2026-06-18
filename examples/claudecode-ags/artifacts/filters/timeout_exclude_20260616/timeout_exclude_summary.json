@@ -1,0 +1,8 @@
+{
+  "counts": {
+    "scaleswe": 18,
+    "swerebenchv2": 24,
+    "total": 42
+  },
+  "records_file": "timeout_exclude_instances.jsonl"
+}

@@ -1,0 +1,70 @@
+{
+  "scaleswe": {
+    "non_timeout_unresolved": 97,
+    "unresolved_by_category": {
+      "apply_failed": 1,
+      "import_error": 2,
+      "missing_tool_or_path": 2,
+      "other_unresolved": 9,
+      "test_or_runtime_failure": 83
+    }
+  },
+  "swegym": {
+    "non_timeout_unresolved": 1,
+    "unresolved_by_category": {
+      "import_error": 1
+    }
+  },
+  "swerebenchv2": {
+    "non_timeout_unresolved": 153,
+    "unresolved_by_category": {
+      "import_error": 23,
+      "missing_tool_or_path": 8,
+      "other_unresolved": 74,
+      "test_or_runtime_failure": 48
+    }
+  },
+  "swesmith": {
+    "non_timeout_unresolved": 1,
+    "unresolved_by_category": {
+      "test_or_runtime_failure": 1
+    }
+  },
+  "timeout_exclude_counts": {
+    "scaleswe": 19,
+    "swerebenchv2": 24,
+    "total": 43
+  },
+  "all": {
+    "non_timeout_unresolved": 252,
+    "resolved_by_latest_probe": 22,
+    "new_timeout_exclude": 1,
+    "resolved_instance_ids": [
+      "erikbern_synchronicity_pr142",
+      "ethereum_eth-tester_pr269",
+      "explosion_confection_pr65",
+      "falconry_falcon_pr2584",
+      "globus_globus-sdk-python_pr1018",
+      "glotzerlab_parsnip_pr34",
+      "hadialqattan_pycln_pr101",
+      "hetznercloud_hcloud-python_pr588",
+      "no-plagiarism_pymorphy3_pr27",
+      "octoenergy_tentaclio_pr164",
+      "pallets_click_pr2818",
+      "pallets_werkzeug_pr1550",
+      "pepkit_pipestat_pr208",
+      "philpep_testinfra_pr642",
+      "pytest-dev_pytest-bdd_pr445",
+      "python-poetry_poetry-core_pr103",
+      "readthedocs_sphinx-autoapi_pr423",
+      "rstcheck_rstcheck-core_pr69",
+      "scikit-rf_scikit-rf_pr1077",
+      "spdx_tools-python_pr343",
+      "tmux-python_tmuxp_pr912",
+      "vasp-dev_py4vasp_pr233"
+    ],
+    "new_timeout_instance_ids": [
+      "frictionlessdata_tableschema-py_pr224"
+    ]
+  }
+}

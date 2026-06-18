@@ -934,7 +934,7 @@ Artifacts:
 
 ```text
 run root /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/swe484-local-docker-timeline-35b-ags-tp2-eff512-utilprobe-20260609/eval_20260609_153241
-gpu csv  examples/claudecode-ags/monitor_512_probe_20260609/gpu_smi.csv
+gpu csv  examples/claudecode-ags/artifacts/monitoring/monitor_512_probe_20260609/gpu_smi.csv
 timeline_report.html sessions=484 spans=44209 error_markers=275
 ```
 
@@ -1377,4 +1377,296 @@ fake SWE-bench parser tests:
 
 Those failures are from the fake stdout not grading as solved under the current
 parser/test environment and are not caused by the Sphinx metadata compat change.
+```
+
+## 2026-06-10 SWE484 1800s Active-c128 Isolation Run
+
+Purpose:
+
+```text
+Keep the current new harness, SWE prompt/env/parser, 4 SGLang engines, and
+single full 484-sample batch unchanged, but raise Claude wall-time from 900s to
+1800s while keeping active agent concurrency capped at 128. This isolates how
+much of the remaining gap is time pressure versus model/service concurrency.
+```
+
+Run:
+
+```text
+Ray job: raysubmit_ELnBZ9zVV1isRzJJ
+Run root:
+/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/swe484-local-docker-timeline-35b-ags-tp2-sweprompt-1800s-agentc128-20260610/eval_20260610_075632
+
+SWE_TIME_BUDGET_SEC=1800
+SWE_GENERATE_GUARD_SEC=2700
+SWE_EVAL_TIMEOUT_SEC=600
+SGLANG_SERVER_CONCURRENCY=32
+4 engines, TP=2, effective active agent concurrency=128
+```
+
+Result:
+
+```text
+Ray status: SUCCEEDED
+Score: 294 / 484 = 60.74%
+Exit codes: {0: 443, -2: 33, 1: 8}
+Missing grade: 4
+  django__django-15128
+  psf__requests-1142
+  pydata__xarray-3993
+  sympy__sympy-19040
+
+GPU after completion: 8 / 8 at 0 MiB, 0% util
+```
+
+Timeline artifacts:
+
+```text
+Interactive full report:
+/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/swe484-local-docker-timeline-35b-ags-tp2-sweprompt-1800s-agentc128-20260610/eval_20260610_075632/timeline_report.html
+
+Static host-rendered summary:
+examples/claudecode-ags/artifacts/reports/swe484_1800s_agentc128_timeline_summary.svg
+```
+
+Repo split:
+
+```text
+astropy          14 /  22 =  63.6%
+django          133 / 231 =  57.6%
+matplotlib       19 /  34 =  55.9%
+mwaskom           0 /   2 =   0.0%
+pallets           1 /   1 = 100.0%
+psf               2 /   4 =  50.0%
+pydata           15 /  22 =  68.2%
+pylint-dev        5 /  10 =  50.0%
+pytest-dev       14 /  19 =  73.7%
+scikit-learn     21 /  24 =  87.5%
+sphinx-doc       23 /  40 =  57.5%
+sympy            47 /  75 =  62.7%
+```
+
+Timing:
+
+```text
+claude wall all      n=484 p50=468.3s p90=1410.8s p95=1815.4s max=1833.8s
+claude wall solved   n=294 p50=356.8s p90=961.1s  p95=1219.6s max=1822.8s
+claude wall unsolved n=190 p50=720.4s p90=1817.3s p95=1818.6s max=1833.8s
+
+exit -2 n=33 p50=1817.6s p90=1824.1s p95=1825.1s max=1833.8s
+exit  0 n=443 p50=442.5s  p90=1061.8s p95=1271.4s max=1828.2s
+exit  1 n=8   p50=780.6s  p90=1438.4s p95=1438.4s max=1621.7s
+
+samples with claude_wall >= 850s: 120
+samples with claude_wall >= 1750s: 34
+rollout_abort: wall_clock_timeout=2
+```
+
+SGLang:
+
+```text
+sglang_generate_end count: 23229
+HTTP total duration p50/p95/max: 9.304s / 14.122s / 42.633s
+queue_time p50/p95/max: 0.0s / 0.0s / 0.0s
+cached_tokens p50/p95/max: 50688 / 79616 / 101696
+prompt_tokens p50/p95/max: 52425 / 80776 / 103418
+completion_tokens p50/p95/max: 111 / 618 / 4096
+```
+
+AGS/control-plane tail:
+
+```text
+ags max exec duration per session p50/p95/max: 8.6s / 66.6s / 720.9s
+
+The final sample was sympy__sympy-19040. Claude itself had already ended with
+claude_exit_code=-2 and a 1286-byte patch. The run then entered eval:
+
+09:05:02 UTC  ags_exec_start bash /workspace/__cagent_eval__.sh timeout=600
+09:17:03 UTC  ags_exec_error TimeoutError
+09:17:06 UTC  rollout_abort reason=wall_clock_timeout
+09:17:31 UTC  Ray job SUCCEEDED
+
+So the configured eval timeout did eventually fire, but the observed wall time
+was about 721s, roughly 121s beyond the nominal 600s. This tail was AGS/eval
+control-plane time, not SGLang generation.
+```
+
+Comparison:
+
+```text
+900s active-c128 run:
+  283 / 484 = 58.47%
+  exit -2: 112
+  claude wall p50/p90/p95: 494s / 920s / 925s
+
+1800s active-c128 run:
+  294 / 484 = 60.74%
+  exit -2: 33
+  claude wall p50/p90/p95: 468s / 1411s / 1815s
+
+old r6 c128 reference:
+  307 / 484 = 63.43%
+```
+
+Interpretation:
+
+```text
+Raising Claude wall time from 900s to 1800s recovered 11 additional solved
+samples and reduced timeout exits substantially, so time pressure is real.
+However, it did not close the gap to the old r6 c128 run. SGLang still showed
+queue_time=0, and HTTP latency stayed close to the 900s c128 run, so this
+particular run does not support SGLang queueing as the main limiter.
+
+The remaining gap is likely elsewhere: prompt/env behavior, Claude Code turn
+behavior, eval/control-plane tails, or other harness differences. The long
+tail also shows AGS exec/eval timeout accounting is not tight: a nominal 600s
+eval command took about 721s before the TimeoutError was observed.
+```
+
+## 2026-06-10 cb-gym v2 round5 96 samples, one rollout batch
+
+User clarification:
+
+```text
+96 个样本同一个 rollout batch，96 个样本同时 rollout。
+```
+
+Script:
+
+```text
+examples/claudecode-ags/cb-gym-test/run_cb_gym_v2_round5_96_local_docker_timeline_35b_ags.sh
+```
+
+Important config:
+
+```text
+PROMPT_DATA=/mnt/fsx-c/youtu-agent/zhijianzhou/datasets/cb-gym/v2/data.slime_generate_round5_96task.jsonl
+EXPECTED_ROWS=96
+ROLLOUT_BATCH_SIZE=96
+NUM_ROLLOUT=1
+N_SAMPLES_PER_PROMPT=1
+SWE_TIME_BUDGET_SEC=1800
+SWE_EVAL_TIMEOUT_SEC=900
+SWE_BOOT_CONCURRENCY=96
+SGLANG_SERVER_CONCURRENCY=128
+ROLLOUT_NUM_GPUS=8
+ROLLOUT_TP_SIZE=2
+```
+
+The script comment explicitly records the intended slime semantics:
+`--rollout-batch-size 96 --num-rollout 1` means all 96 dataset rows enter the
+same rollout generation step and run concurrently, subject to sandbox/model
+limits. It is not rollout batch size 1.
+
+Run:
+
+```text
+Ray job: raysubmit_WRMVPZYcD65WD9Wv
+Status: SUCCEEDED
+RUN_ROOT=/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/cb-gym-v2-round5-96-local-docker-timeline-35b-ags-bsz96/eval_20260610_095621
+TIMELINE_HTML=/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/cb-gym-v2-round5-96-local-docker-timeline-35b-ags-bsz96/eval_20260610_095621/timeline_report.html
+CB_SUMMARY=/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/cb-gym-v2-round5-96-local-docker-timeline-35b-ags-bsz96/eval_20260610_095621/cb_gym_metrics.json
+CB_PER_PROBLEM=/mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/cb-gym-v2-round5-96-local-docker-timeline-35b-ags-bsz96/eval_20260610_095621/cb_gym_per_problem.jsonl
+```
+
+Score:
+
+```text
+num_problems: 96
+num_trials: 96
+num_solved: 44
+accuracy/pass@1: 44 / 96 = 45.83%
+reward_mean: 0.6403
+parser_counts: parse_error2task_reward_marker=96
+missing_grade_trials: 0
+```
+
+cb-gym test-level metrics:
+
+```text
+F2P passed/failed/errors/skipped/missing/total: 332 / 160 / 0 / 0 / 63 / 555
+F2P pass_ratio: 59.82%
+P2P passed/failed/errors/skipped/missing/total: 1348 / 16 / 0 / 0 / 632 / 1996
+P2P pass_ratio: 67.54%
+```
+
+Per-prefix solved counts:
+
+```text
+apscheduler            1 / 5
+boltons                4 / 5
+construct              1 / 5
+dateparser             2 / 5
+doit                   2 / 4
+dynaconf               4 / 5
+filelock               2 / 5
+hypercorn              2 / 5
+jsonschema             0 / 5
+paramiko               1 / 5
+plumbum                3 / 5
+pygments               0 / 5
+pyparsing              4 / 5
+python-diskcache       5 / 5
+python-dotenv          2 / 3
+python-prompt-toolkit  4 / 5
+scapy                  1 / 4
+tenacity               4 / 5
+tqdm                   0 / 5
+urllib3                2 / 5
+```
+
+Timeline completeness:
+
+```text
+rollout timeline files: 96
+rollout_start/end: 96 / 96
+sandbox_boot_start/end: 96 / 96
+claude_run_start/end: 96 / 96
+eval_start/end: 96 / 96
+final event finish_session_cleanup_end: 96
+timeline_report.html: 96 sessions, 9570 spans, 0 error markers
+```
+
+Wall-time distribution:
+
+```text
+claude wall   n=96 p50=296.5s p90=753.7s p95=1070.0s max=1814.4s
+rollout wall  n=96 p50=429.9s p90=910.1s p95=1210.7s max=1949.5s
+sandbox boot  n=96 p50=113.0s p90=138.1s p95=142.7s max=148.2s
+eval wall     n=96 p50=17.2s  p90=19.7s  p95=20.3s   max=23.2s
+```
+
+Rollout perf:
+
+```text
+perf/rollout_time: 1954.55s
+rollout/response_len mean/median/max/min: 4187.9 / 2655.5 / 18445 / 38
+rollout/truncated_ratio: 0.0
+rollout/prefix_cache_hit_rate: 0.0
+rollout/avg_cached_tokens_per_sample: 0.0
+perf/tokens_per_gpu_per_sec: 151.03
+perf/effective_tokens_per_gpu_per_sec: 38.57
+```
+
+SGLang log scan:
+
+```text
+#queue-req log samples: 740
+#queue-req nonzero: 4
+#queue-req max: 3
+#queue-req p95: 0
+full token usage p50/p95/max: 0.02 / 0.04 / 0.09
+```
+
+Interpretation:
+
+```text
+This run matches the intended 96-sample single rollout batch. There is no
+systemic cb parser/eval failure: cb metrics have missing_grade_trials=0, all
+96 sessions reached eval_end, and the timeline report has 0 error markers.
+
+Under 96 concurrent agents, SGLang does not show sustained queue pressure. The
+long tail is dominated by Claude agent wall time: p95 is about 1070s and the
+max is about 1814s, while eval itself is short. Total rollout wall is larger
+because it includes sandbox boot and cleanup around the Claude wall budget.
 ```

@@ -25,8 +25,8 @@ reachability checks.
 | File | Purpose |
 | --- | --- |
 | `README.md` | AGS deployment, launch, tuning, and verification notes. |
-| `DATA_REQUIREMENTS.md` | Dataset schemas and metadata requirements for SWE rollout/eval rows. |
-| `CLAUDE_CODE_ENV_VARS.md` | Claude Code environment variables and default policy. |
+| `docs/reference/DATA_REQUIREMENTS.md` | Dataset schemas and metadata requirements for SWE rollout/eval rows. |
+| `docs/reference/CLAUDE_CODE_ENV_VARS.md` | Claude Code environment variables and default policy. |
 | `claude_code_env.sh` | Shared Claude Code environment defaults used by launchers. |
 | `run_qwen36_35b_a3b_swe_4nodes_ags.sh` | Main multi-node AGS training launcher. |
 | `run_swe484_eval_only_35b_ags.sh` | SWE-bench evaluation-only launcher. |
@@ -41,7 +41,7 @@ reachability checks.
 1. Prepare the standard slime training environment, model checkpoint, and
    SGLang/Megatron conversion paths.
 2. Prepare a SWE-style JSONL or parquet dataset that follows
-   `DATA_REQUIREMENTS.md`.
+   `docs/reference/DATA_REQUIREMENTS.md`.
 3. Configure AGS credentials and Claude Code/runtime defaults. Start from
    `examples/coding_agent_rl/.env.example`, then apply
    `examples/claudecode-ags/claude_code_env.sh`.
@@ -184,7 +184,7 @@ inside the AGS/SWE-ReX shell before running `claude -p`. Use the `SWE_`-prefixed
 names below to override them from the launcher:
 
 For compact/window and tool-output tuning details, see
-[`CLAUDE_CODE_ENV_VARS.md`](CLAUDE_CODE_ENV_VARS.md).
+[`CLAUDE_CODE_ENV_VARS.md`](docs/reference/CLAUDE_CODE_ENV_VARS.md).
 New launchers should use official Claude Code env names from
 `.claude_code.env`; the `SWE_`-prefixed names below are kept as compatibility
 fallbacks.

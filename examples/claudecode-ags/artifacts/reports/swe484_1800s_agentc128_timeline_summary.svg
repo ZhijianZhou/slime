@@ -1,0 +1,648 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080">
+<rect x="0.0" y="0.0" width="1600.0" height="1080.0" fill="#fbfcfe" stroke="none" />
+<text x="40.0" y="44.0" font-size="28" fill="#20242a" font-weight="800" text-anchor="start">SWE484 1800s active-c128 timeline summary</text>
+<text x="40.0" y="72.0" font-size="15" fill="#5b6573" font-weight="400" text-anchor="start">Ray raysubmit_ELnBZ9zVV1isRzJJ | score 294/484 = 60.74% | exit {0: 443, -2: 33, 1: 8} | missing grade 4</text>
+<text x="40.0" y="96.0" font-size="12" fill="#5b6573" font-weight="400" text-anchor="start">Run root: /mnt/fsx-c/youtu-agent/zhijianzhou/checkpoints/cc-ags/swe484-local-docker-timeline-35b-ags-tp2-sweprompt-1800s-agentc128-20260610/eval_20260610_075632</text>
+<rect x="70.0" y="145.0" width="1460.0" height="260.0" fill="#ffffff" stroke="#d8dee8" />
+<text x="70.0" y="133.0" font-size="18" fill="#20242a" font-weight="700" text-anchor="start">Concurrency over elapsed time</text>
+<text x="800.0" y="441.0" font-size="13" fill="#5b6573" font-weight="400" text-anchor="middle">elapsed minutes</text>
+<text x="28.0" y="275.0" font-size="13" fill="#5b6573" font-weight="400" text-anchor="middle">active count</text>
+<line x1="70.0" y1="405.0" x2="1530.0" y2="405.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="409.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">0</text>
+<line x1="70.0" y1="353.0" x2="1530.0" y2="353.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="357.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">26</text>
+<line x1="70.0" y1="301.0" x2="1530.0" y2="301.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="305.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">51</text>
+<line x1="70.0" y1="249.0" x2="1530.0" y2="249.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="253.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">77</text>
+<line x1="70.0" y1="197.0" x2="1530.0" y2="197.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="201.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">102</text>
+<line x1="70.0" y1="145.0" x2="1530.0" y2="145.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="149.0" font-size="12" fill="#667085" font-weight="400" text-anchor="end">128</text>
+<line x1="70.0" y1="145.0" x2="70.0" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="70.0" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">0</text>
+<line x1="257.4" y1="145.0" x2="257.4" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="257.4" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">10</text>
+<line x1="444.7" y1="145.0" x2="444.7" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="444.7" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">20</text>
+<line x1="632.1" y1="145.0" x2="632.1" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="632.1" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">30</text>
+<line x1="819.5" y1="145.0" x2="819.5" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="819.5" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">40</text>
+<line x1="1006.8" y1="145.0" x2="1006.8" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="1006.8" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">50</text>
+<line x1="1194.2" y1="145.0" x2="1194.2" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="1194.2" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">60</text>
+<line x1="1381.6" y1="145.0" x2="1381.6" y2="405.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="1381.6" y="423.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">70</text>
+<polyline points="70.0,405.0 79.4,405.0 88.7,145.0 98.1,145.0 107.5,147.0 116.8,149.1 126.2,151.1 135.6,169.4 144.9,167.3 154.3,163.3 163.7,161.2 173.1,165.3 182.4,159.2 191.8,167.3 201.2,169.4 210.5,169.4 219.9,155.2 229.3,157.2 238.6,161.2 248.0,161.2 257.4,163.3 266.7,161.2 276.1,157.2 285.5,155.2 294.8,159.2 304.2,153.1 313.6,153.1 322.9,159.2 332.3,161.2 341.7,157.2 351.1,153.1 360.4,157.2 369.8,159.2 379.2,157.2 388.5,163.3 397.9,161.2 407.3,167.3 416.6,163.3 426.0,157.2 435.4,157.2 444.7,157.2 454.1,161.2 463.5,155.2 472.8,165.3 482.2,161.2 491.6,163.3 500.9,161.2 510.3,163.3 519.7,165.3 529.0,169.4 538.4,163.3 547.8,165.3 557.2,163.3 566.5,159.2 575.9,169.4 585.3,159.2 594.6,159.2 604.0,165.3 613.4,149.1 622.7,177.5 632.1,179.5 641.5,163.3 650.8,159.2 660.2,185.6 669.6,165.3 678.9,161.2 688.3,163.3 697.7,161.2 707.0,161.2 716.4,165.3 725.8,167.3 735.2,171.4 744.5,151.1 753.9,159.2 763.3,161.2 772.6,165.3 782.0,161.2 791.4,167.3 800.7,189.7 810.1,197.8 819.5,214.1 828.8,226.2 838.2,242.5 847.6,258.8 856.9,266.9 866.3,277.0 875.7,295.3 885.0,303.4 894.4,317.7 903.8,323.8 913.2,338.0 922.5,348.1 931.9,358.3 941.3,364.4 950.6,368.4 960.0,372.5 969.4,376.6 978.7,380.6 988.1,386.7 997.5,388.8 1006.8,388.8 1016.2,388.8 1025.6,390.8 1034.9,390.8 1044.3,390.8 1053.7,390.8 1063.0,392.8 1072.4,394.8 1081.8,394.8 1091.1,394.8 1100.5,394.8 1109.9,396.9 1119.3,396.9 1128.6,396.9 1138.0,396.9 1147.4,396.9 1156.7,398.9 1166.1,398.9 1175.5,398.9 1184.8,398.9 1194.2,398.9 1203.6,398.9 1212.9,398.9 1222.3,398.9 1231.7,398.9 1241.0,398.9 1250.4,400.9 1259.8,400.9 1269.1,400.9 1278.5,400.9 1287.9,403.0 1297.3,403.0 1306.6,405.0 1316.0,405.0 1325.4,405.0 1334.7,405.0 1344.1,405.0 1353.5,405.0 1362.8,405.0 1372.2,405.0 1381.6,405.0 1390.9,405.0 1400.3,405.0 1409.7,405.0 1419.0,405.0 1428.4,405.0 1437.8,405.0 1447.1,405.0 1456.5,405.0 1465.9,405.0 1475.3,405.0 1484.6,405.0 1494.0,405.0 1503.4,405.0 1512.7,405.0 1522.1,405.0 1531.5,405.0" fill="none" stroke="#c05621" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="70.0,405.0 79.4,405.0 88.7,354.2 98.1,193.8 107.5,169.4 116.8,250.6 126.2,273.0 135.6,185.6 144.9,315.6 154.3,250.6 163.7,179.5 173.1,258.8 182.4,185.6 191.8,232.3 201.2,248.6 210.5,268.9 219.9,275.0 229.3,216.1 238.6,250.6 248.0,220.2 257.4,260.8 266.7,262.8 276.1,222.2 285.5,260.8 294.8,238.4 304.2,191.7 313.6,222.2 322.9,258.8 332.3,187.7 341.7,208.0 351.1,258.8 360.4,179.5 369.8,232.3 379.2,208.0 388.5,285.2 397.9,230.3 407.3,228.3 416.6,220.2 426.0,228.3 435.4,214.1 444.7,185.6 454.1,210.0 463.5,199.8 472.8,222.2 482.2,224.2 491.6,264.8 500.9,252.7 510.3,244.5 519.7,216.1 529.0,244.5 538.4,234.4 547.8,238.4 557.2,234.4 566.5,238.4 575.9,236.4 585.3,210.0 594.6,260.8 604.0,187.7 613.4,275.0 622.7,260.8 632.1,244.5 641.5,230.3 650.8,240.5 660.2,250.6 669.6,250.6 678.9,230.3 688.3,220.2 697.7,228.3 707.0,232.3 716.4,244.5 725.8,220.2 735.2,203.9 744.5,199.8 753.9,205.9 763.3,252.7 772.6,273.0 782.0,191.7 791.4,181.6 800.7,275.0 810.1,232.3 819.5,313.6 828.8,299.4 838.2,307.5 847.6,297.3 856.9,317.7 866.3,317.7 875.7,346.1 885.0,323.8 894.4,335.9 903.8,362.3 913.2,366.4 922.5,362.3 931.9,372.5 941.3,378.6 950.6,388.8 960.0,382.7 969.4,390.8 978.7,392.8 988.1,394.8 997.5,398.9 1006.8,400.9 1016.2,394.8 1025.6,398.9 1034.9,398.9 1044.3,396.9 1053.7,400.9 1063.0,403.0 1072.4,400.9 1081.8,400.9 1091.1,400.9 1100.5,403.0 1109.9,403.0 1119.3,403.0 1128.6,403.0 1138.0,403.0 1147.4,405.0 1156.7,405.0 1166.1,405.0 1175.5,405.0 1184.8,405.0 1194.2,405.0 1203.6,405.0 1212.9,405.0 1222.3,405.0 1231.7,405.0 1241.0,405.0 1250.4,405.0 1259.8,405.0 1269.1,405.0 1278.5,405.0 1287.9,405.0 1297.3,405.0 1306.6,405.0 1316.0,405.0 1325.4,405.0 1334.7,405.0 1344.1,405.0 1353.5,405.0 1362.8,405.0 1372.2,405.0 1381.6,405.0 1390.9,405.0 1400.3,405.0 1409.7,405.0 1419.0,405.0 1428.4,405.0 1437.8,405.0 1447.1,405.0 1456.5,405.0 1465.9,405.0 1475.3,405.0 1484.6,405.0 1494.0,405.0 1503.4,405.0 1512.7,405.0 1522.1,405.0 1531.5,405.0" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="70.0,405.0 79.4,346.1 88.7,384.7 98.1,360.3 107.5,356.2 116.8,392.8 126.2,382.7 135.6,378.6 144.9,360.3 154.3,372.5 163.7,362.3 173.1,360.3 182.4,388.8 191.8,378.6 201.2,319.7 210.5,380.6 219.9,380.6 229.3,392.8 238.6,307.5 248.0,382.7 257.4,386.7 266.7,376.6 276.1,295.3 285.5,394.8 294.8,362.3 304.2,311.6 313.6,370.5 322.9,366.4 332.3,380.6 341.7,378.6 351.1,344.1 360.4,354.2 369.8,380.6 379.2,372.5 388.5,390.8 397.9,386.7 407.3,342.0 416.6,364.4 426.0,372.5 435.4,390.8 444.7,378.6 454.1,340.0 463.5,386.7 472.8,378.6 482.2,382.7 491.6,386.7 500.9,246.6 510.3,356.2 519.7,382.7 529.0,362.3 538.4,384.7 547.8,386.7 557.2,238.4 566.5,384.7 575.9,388.8 585.3,254.7 594.6,394.8 604.0,384.7 613.4,189.7 622.7,388.8 632.1,376.6 641.5,232.3 650.8,380.6 660.2,364.4 669.6,366.4 678.9,315.6 688.3,392.8 697.7,390.8 707.0,264.8 716.4,390.8 725.8,390.8 735.2,380.6 744.5,289.2 753.9,394.8 763.3,396.9 772.6,360.3 782.0,374.5 791.4,390.8 800.7,378.6 810.1,266.9 819.5,386.7 828.8,390.8 838.2,366.4 847.6,382.7 856.9,346.1 866.3,388.8 875.7,398.9 885.0,392.8 894.4,394.8 903.8,388.8 913.2,370.5 922.5,394.8 931.9,390.8 941.3,394.8 950.6,400.9 960.0,398.9 969.4,388.8 978.7,396.9 988.1,396.9 997.5,398.9 1006.8,398.9 1016.2,405.0 1025.6,403.0 1034.9,400.9 1044.3,405.0 1053.7,405.0 1063.0,403.0 1072.4,403.0 1081.8,405.0 1091.1,405.0 1100.5,403.0 1109.9,400.9 1119.3,403.0 1128.6,405.0 1138.0,405.0 1147.4,405.0 1156.7,403.0 1166.1,403.0 1175.5,405.0 1184.8,405.0 1194.2,405.0 1203.6,405.0 1212.9,405.0 1222.3,405.0 1231.7,403.0 1241.0,405.0 1250.4,405.0 1259.8,405.0 1269.1,405.0 1278.5,405.0 1287.9,400.9 1297.3,405.0 1306.6,403.0 1316.0,403.0 1325.4,403.0 1334.7,403.0 1344.1,403.0 1353.5,403.0 1362.8,403.0 1372.2,403.0 1381.6,403.0 1390.9,403.0 1400.3,403.0 1409.7,403.0 1419.0,403.0 1428.4,403.0 1437.8,403.0 1447.1,403.0 1456.5,403.0 1465.9,403.0 1475.3,403.0 1484.6,403.0 1494.0,403.0 1503.4,403.0 1512.7,403.0 1522.1,403.0 1531.5,405.0" fill="none" stroke="#d12f5b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="70.0,405.0 79.4,405.0 88.7,405.0 98.1,405.0 107.5,403.0 116.8,400.9 126.2,398.9 135.6,392.8 144.9,390.8 154.3,394.8 163.7,390.8 173.1,386.7 182.4,396.9 191.8,388.8 201.2,390.8 210.5,390.8 219.9,398.9 229.3,396.9 238.6,392.8 248.0,396.9 257.4,390.8 266.7,398.9 276.1,398.9 285.5,394.8 294.8,392.8 304.2,400.9 313.6,396.9 322.9,394.8 332.3,396.9 341.7,394.8 351.1,396.9 360.4,396.9 369.8,396.9 379.2,398.9 388.5,396.9 397.9,396.9 407.3,392.8 416.6,396.9 426.0,396.9 435.4,392.8 444.7,396.9 454.1,396.9 463.5,396.9 472.8,388.8 482.2,394.8 491.6,392.8 500.9,388.8 510.3,392.8 519.7,384.7 529.0,386.7 538.4,390.8 547.8,394.8 557.2,392.8 566.5,390.8 575.9,390.8 585.3,398.9 594.6,392.8 604.0,392.8 613.4,400.9 622.7,376.6 632.1,392.8 641.5,388.8 650.8,390.8 660.2,372.5 669.6,390.8 678.9,390.8 688.3,388.8 697.7,396.9 707.0,390.8 716.4,390.8 725.8,392.8 735.2,394.8 744.5,400.9 753.9,392.8 763.3,394.8 772.6,390.8 782.0,392.8 791.4,386.7 800.7,378.6 810.1,386.7 819.5,388.8 828.8,388.8 838.2,384.7 847.6,390.8 856.9,392.8 866.3,392.8 875.7,386.7 885.0,390.8 894.4,394.8 903.8,394.8 913.2,390.8 922.5,390.8 931.9,386.7 941.3,392.8 950.6,403.0 960.0,398.9 969.4,398.9 978.7,396.9 988.1,394.8 997.5,396.9 1006.8,398.9 1016.2,405.0 1025.6,403.0 1034.9,405.0 1044.3,405.0 1053.7,405.0 1063.0,403.0 1072.4,405.0 1081.8,405.0 1091.1,405.0 1100.5,405.0 1109.9,405.0 1119.3,403.0 1128.6,405.0 1138.0,405.0 1147.4,405.0 1156.7,405.0 1166.1,405.0 1175.5,405.0 1184.8,405.0 1194.2,405.0 1203.6,405.0 1212.9,405.0 1222.3,405.0 1231.7,405.0 1241.0,405.0 1250.4,405.0 1259.8,405.0 1269.1,405.0 1278.5,405.0 1287.9,403.0 1297.3,405.0 1306.6,403.0 1316.0,403.0 1325.4,403.0 1334.7,403.0 1344.1,403.0 1353.5,403.0 1362.8,403.0 1372.2,403.0 1381.6,403.0 1390.9,403.0 1400.3,403.0 1409.7,403.0 1419.0,403.0 1428.4,403.0 1437.8,403.0 1447.1,403.0 1456.5,403.0 1465.9,403.0 1475.3,403.0 1484.6,403.0 1494.0,403.0 1503.4,403.0 1512.7,403.0 1522.1,403.0 1531.5,405.0" fill="none" stroke="#2f7d32" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="80.0" y="153.0" width="14.0" height="8.0" fill="#c05621" stroke="none" />
+<text x="100.0" y="163.0" font-size="12" fill="#344054" font-weight="400" text-anchor="start">Claude</text>
+<rect x="240.0" y="153.0" width="14.0" height="8.0" fill="#7c3aed" stroke="none" />
+<text x="260.0" y="163.0" font-size="12" fill="#344054" font-weight="400" text-anchor="start">SGLang generate</text>
+<rect x="400.0" y="153.0" width="14.0" height="8.0" fill="#d12f5b" stroke="none" />
+<text x="420.0" y="163.0" font-size="12" fill="#344054" font-weight="400" text-anchor="start">AGS exec</text>
+<rect x="560.0" y="153.0" width="14.0" height="8.0" fill="#2f7d32" stroke="none" />
+<text x="580.0" y="163.0" font-size="12" fill="#344054" font-weight="400" text-anchor="start">Eval</text>
+<rect x="70.0" y="475.0" width="960.0" height="300.0" fill="#ffffff" stroke="#d8dee8" />
+<text x="70.0" y="463.0" font-size="18" fill="#20242a" font-weight="700" text-anchor="start">Completion time vs Claude wall time</text>
+<text x="550.0" y="811.0" font-size="13" fill="#5b6573" font-weight="400" text-anchor="middle">finish elapsed minutes</text>
+<text x="28.0" y="625.0" font-size="13" fill="#5b6573" font-weight="400" text-anchor="middle">Claude wall minutes</text>
+<line x1="70.0" y1="775.0" x2="1030.0" y2="775.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="779.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">0</text>
+<line x1="70.0" y1="725.0" x2="1030.0" y2="725.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="729.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">5</text>
+<line x1="70.0" y1="675.0" x2="1030.0" y2="675.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="679.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">10</text>
+<line x1="70.0" y1="625.0" x2="1030.0" y2="625.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="629.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">15</text>
+<line x1="70.0" y1="575.0" x2="1030.0" y2="575.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="579.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">20</text>
+<line x1="70.0" y1="525.0" x2="1030.0" y2="525.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="529.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">25</text>
+<line x1="70.0" y1="475.0" x2="1030.0" y2="475.0" stroke="#edf1f5" stroke-width="1" />
+<text x="60.0" y="479.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">31</text>
+<line x1="70.0" y1="475.0" x2="70.0" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="70.0" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">0</text>
+<line x1="193.2" y1="475.0" x2="193.2" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="193.2" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">10</text>
+<line x1="316.4" y1="475.0" x2="316.4" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="316.4" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">20</text>
+<line x1="439.6" y1="475.0" x2="439.6" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="439.6" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">30</text>
+<line x1="562.8" y1="475.0" x2="562.8" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="562.8" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">40</text>
+<line x1="686.0" y1="475.0" x2="686.0" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="686.0" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">50</text>
+<line x1="809.2" y1="475.0" x2="809.2" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="809.2" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">60</text>
+<line x1="932.4" y1="475.0" x2="932.4" y2="775.0" stroke="#f1f4f8" stroke-width="1" />
+<text x="932.4" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">70</text>
+<circle cx="133.8" cy="742.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-12907 exit=0 solved=True wall=200.0s finish=5.2m</title></circle>
+<circle cx="134.2" cy="744.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-13033 exit=0 solved=False wall=187.0s finish=5.2m</title></circle>
+<circle cx="142.3" cy="736.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-13236 exit=0 solved=False wall=236.0s finish=5.9m</title></circle>
+<circle cx="471.8" cy="477.6" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>astropy__astropy-13398 exit=-2 solved=False wall=1818.2s finish=32.6m</title></circle>
+<circle cx="161.6" cy="721.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-13453 exit=0 solved=True wall=329.2s finish=7.4m</title></circle>
+<circle cx="204.9" cy="687.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-13579 exit=0 solved=True wall=533.0s finish=10.9m</title></circle>
+<circle cx="199.2" cy="692.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-13977 exit=0 solved=False wall=501.9s finish=10.5m</title></circle>
+<circle cx="245.3" cy="654.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-14096 exit=0 solved=False wall=738.5s finish=14.2m</title></circle>
+<circle cx="162.1" cy="720.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-14182 exit=0 solved=False wall=335.5s finish=7.5m</title></circle>
+<circle cx="103.4" cy="764.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-14309 exit=0 solved=True wall=66.7s finish=2.7m</title></circle>
+<circle cx="122.5" cy="747.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>astropy__astropy-14365 exit=0 solved=False wall=167.2s finish=4.3m</title></circle>
+<circle cx="197.6" cy="690.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-14369 exit=0 solved=True wall=516.1s finish=10.4m</title></circle>
+<circle cx="156.1" cy="721.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-14508 exit=0 solved=True wall=327.4s finish=7.0m</title></circle>
+<circle cx="120.0" cy="751.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-14539 exit=0 solved=True wall=141.1s finish=4.1m</title></circle>
+<circle cx="470.7" cy="475.0" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>astropy__astropy-14598 exit=-2 solved=False wall=1833.8s finish=32.5m</title></circle>
+<circle cx="128.2" cy="746.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-14995 exit=0 solved=True wall=175.8s finish=4.7m</title></circle>
+<circle cx="102.8" cy="758.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-7166 exit=0 solved=True wall=101.3s finish=2.7m</title></circle>
+<circle cx="114.6" cy="751.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-7336 exit=0 solved=True wall=145.4s finish=3.6m</title></circle>
+<circle cx="113.8" cy="752.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-7606 exit=0 solved=True wall=139.3s finish=3.6m</title></circle>
+<circle cx="119.6" cy="746.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-7671 exit=0 solved=True wall=172.4s finish=4.0m</title></circle>
+<circle cx="164.0" cy="714.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-8707 exit=0 solved=True wall=369.6s finish=7.6m</title></circle>
+<circle cx="167.7" cy="711.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>astropy__astropy-8872 exit=0 solved=True wall=386.1s finish=7.9m</title></circle>
+<circle cx="170.3" cy="730.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-10097 exit=0 solved=True wall=273.4s finish=8.1m</title></circle>
+<circle cx="459.8" cy="477.4" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-10554 exit=-2 solved=False wall=1819.3s finish=31.6m</title></circle>
+<circle cx="189.7" cy="692.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-10880 exit=0 solved=False wall=507.6s finish=9.7m</title></circle>
+<circle cx="141.9" cy="730.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-10914 exit=0 solved=True wall=272.2s finish=5.8m</title></circle>
+<circle cx="139.9" cy="731.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-10973 exit=0 solved=True wall=267.0s finish=5.7m</title></circle>
+<circle cx="118.0" cy="749.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-10999 exit=0 solved=False wall=156.1s finish=3.9m</title></circle>
+<circle cx="130.5" cy="739.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11066 exit=0 solved=True wall=217.9s finish=4.9m</title></circle>
+<circle cx="408.3" cy="518.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11087 exit=0 solved=False wall=1568.1s finish=27.5m</title></circle>
+<circle cx="115.0" cy="751.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11095 exit=0 solved=True wall=142.4s finish=3.6m</title></circle>
+<circle cx="111.5" cy="755.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11099 exit=0 solved=True wall=122.2s finish=3.4m</title></circle>
+<circle cx="138.7" cy="732.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11119 exit=0 solved=True wall=262.2s finish=5.6m</title></circle>
+<circle cx="147.4" cy="725.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11133 exit=0 solved=True wall=305.9s finish=6.3m</title></circle>
+<circle cx="153.5" cy="720.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11138 exit=0 solved=False wall=332.5s finish=6.8m</title></circle>
+<circle cx="400.5" cy="524.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11141 exit=0 solved=True wall=1531.0s finish=26.8m</title></circle>
+<circle cx="374.1" cy="544.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11149 exit=0 solved=True wall=1410.8s finish=24.7m</title></circle>
+<circle cx="144.0" cy="728.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11163 exit=0 solved=True wall=286.5s finish=6.0m</title></circle>
+<circle cx="184.3" cy="696.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11179 exit=0 solved=True wall=480.6s finish=9.3m</title></circle>
+<circle cx="204.3" cy="679.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11206 exit=0 solved=False wall=585.3s finish=10.9m</title></circle>
+<circle cx="251.7" cy="642.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11211 exit=0 solved=True wall=809.5s finish=14.8m</title></circle>
+<circle cx="156.3" cy="718.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11239 exit=0 solved=False wall=347.7s finish=7.0m</title></circle>
+<circle cx="201.8" cy="682.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11265 exit=0 solved=True wall=563.4s finish=10.7m</title></circle>
+<circle cx="151.8" cy="723.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11276 exit=0 solved=False wall=315.1s finish=6.6m</title></circle>
+<circle cx="218.8" cy="668.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11292 exit=0 solved=True wall=651.9s finish=12.1m</title></circle>
+<circle cx="195.4" cy="687.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11299 exit=0 solved=True wall=533.6s finish=10.2m</title></circle>
+<circle cx="304.5" cy="600.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11333 exit=0 solved=True wall=1066.3s finish=19.0m</title></circle>
+<circle cx="138.3" cy="733.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11400 exit=0 solved=False wall=254.2s finish=5.5m</title></circle>
+<circle cx="232.4" cy="658.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11433 exit=0 solved=False wall=714.2s finish=13.2m</title></circle>
+<circle cx="110.6" cy="755.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11451 exit=0 solved=True wall=121.2s finish=3.3m</title></circle>
+<circle cx="219.2" cy="668.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11477 exit=0 solved=False wall=652.3s finish=12.1m</title></circle>
+<circle cx="405.5" cy="520.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11490 exit=0 solved=True wall=1553.9s finish=27.2m</title></circle>
+<circle cx="194.7" cy="688.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11532 exit=0 solved=True wall=526.2s finish=10.1m</title></circle>
+<circle cx="438.0" cy="494.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11551 exit=0 solved=True wall=1714.6s finish=29.9m</title></circle>
+<circle cx="159.3" cy="716.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11555 exit=0 solved=False wall=359.0s finish=7.2m</title></circle>
+<circle cx="145.0" cy="728.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11603 exit=0 solved=True wall=286.3s finish=6.1m</title></circle>
+<circle cx="161.2" cy="715.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11728 exit=0 solved=False wall=366.7s finish=7.4m</title></circle>
+<circle cx="459.3" cy="477.6" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-11734 exit=-2 solved=False wall=1817.7s finish=31.6m</title></circle>
+<circle cx="277.6" cy="622.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11740 exit=0 solved=True wall=934.8s finish=16.8m</title></circle>
+<circle cx="236.8" cy="655.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11749 exit=0 solved=True wall=730.5s finish=13.5m</title></circle>
+<circle cx="123.9" cy="744.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11790 exit=0 solved=False wall=188.4s finish=4.4m</title></circle>
+<circle cx="180.5" cy="699.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11815 exit=0 solved=True wall=463.1s finish=9.0m</title></circle>
+<circle cx="393.3" cy="530.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11820 exit=0 solved=False wall=1495.6s finish=26.2m</title></circle>
+<circle cx="140.9" cy="731.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11848 exit=0 solved=False wall=268.9s finish=5.8m</title></circle>
+<circle cx="174.9" cy="704.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11880 exit=0 solved=True wall=431.3s finish=8.5m</title></circle>
+<circle cx="463.2" cy="475.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-11885 exit=0 solved=False wall=1828.2s finish=31.9m</title></circle>
+<circle cx="154.9" cy="719.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11951 exit=0 solved=True wall=337.4s finish=6.9m</title></circle>
+<circle cx="458.3" cy="478.2" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-11964 exit=-2 solved=False wall=1814.3s finish=31.5m</title></circle>
+<circle cx="155.4" cy="719.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-11999 exit=0 solved=True wall=336.9s finish=6.9m</title></circle>
+<circle cx="161.9" cy="714.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12039 exit=0 solved=False wall=372.2s finish=7.5m</title></circle>
+<circle cx="201.2" cy="683.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12050 exit=0 solved=True wall=562.0s finish=10.7m</title></circle>
+<circle cx="281.2" cy="619.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12125 exit=0 solved=False wall=952.0s finish=17.1m</title></circle>
+<circle cx="137.8" cy="733.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12143 exit=0 solved=True wall=253.9s finish=5.5m</title></circle>
+<circle cx="117.6" cy="749.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12155 exit=0 solved=True wall=155.8s finish=3.9m</title></circle>
+<circle cx="162.9" cy="713.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12193 exit=0 solved=False wall=373.7s finish=7.5m</title></circle>
+<circle cx="459.5" cy="477.5" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-12209 exit=-2 solved=False wall=1818.6s finish=31.6m</title></circle>
+<circle cx="193.6" cy="689.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12262 exit=0 solved=True wall=520.3s finish=10.0m</title></circle>
+<circle cx="299.0" cy="605.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12273 exit=0 solved=False wall=1039.1s finish=18.6m</title></circle>
+<circle cx="127.8" cy="741.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12276 exit=0 solved=True wall=207.2s finish=4.7m</title></circle>
+<circle cx="135.2" cy="736.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12304 exit=0 solved=True wall=235.8s finish=5.3m</title></circle>
+<circle cx="181.4" cy="698.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12308 exit=0 solved=False wall=465.6s finish=9.0m</title></circle>
+<circle cx="220.9" cy="668.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12325 exit=0 solved=False wall=650.5s finish=12.2m</title></circle>
+<circle cx="303.6" cy="601.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12406 exit=0 solved=False wall=1058.9s finish=19.0m</title></circle>
+<circle cx="125.4" cy="743.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12419 exit=0 solved=True wall=189.8s finish=4.5m</title></circle>
+<circle cx="423.8" cy="506.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12663 exit=0 solved=True wall=1642.7s finish=28.7m</title></circle>
+<circle cx="198.7" cy="685.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12708 exit=0 solved=True wall=547.2s finish=10.4m</title></circle>
+<circle cx="176.3" cy="703.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12713 exit=0 solved=True wall=440.1s finish=8.6m</title></circle>
+<circle cx="133.7" cy="736.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12741 exit=0 solved=True wall=234.8s finish=5.2m</title></circle>
+<circle cx="459.9" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-12754 exit=-2 solved=False wall=1817.3s finish=31.6m</title></circle>
+<circle cx="196.8" cy="685.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12774 exit=0 solved=True wall=544.4s finish=10.3m</title></circle>
+<circle cx="171.6" cy="706.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-12858 exit=0 solved=True wall=419.0s finish=8.2m</title></circle>
+<circle cx="333.6" cy="577.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-12965 exit=0 solved=False wall=1206.2s finish=21.4m</title></circle>
+<circle cx="323.4" cy="585.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13012 exit=0 solved=True wall=1156.8s finish=20.6m</title></circle>
+<circle cx="135.5" cy="735.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13023 exit=0 solved=False wall=241.3s finish=5.3m</title></circle>
+<circle cx="159.4" cy="716.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13028 exit=0 solved=True wall=356.8s finish=7.3m</title></circle>
+<circle cx="459.2" cy="477.6" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13033 exit=-2 solved=False wall=1817.7s finish=31.6m</title></circle>
+<circle cx="263.0" cy="646.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13089 exit=0 solved=True wall=787.7s finish=15.7m</title></circle>
+<circle cx="141.5" cy="730.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13109 exit=0 solved=True wall=272.4s finish=5.8m</title></circle>
+<circle cx="460.3" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13112 exit=-2 solved=False wall=1817.1s finish=31.7m</title></circle>
+<circle cx="458.5" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13121 exit=-2 solved=False wall=1817.6s finish=31.5m</title></circle>
+<circle cx="460.4" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13128 exit=-2 solved=False wall=1817.5s finish=31.7m</title></circle>
+<circle cx="281.2" cy="619.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13158 exit=0 solved=False wall=951.1s finish=17.1m</title></circle>
+<circle cx="125.3" cy="743.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13195 exit=0 solved=False wall=190.5s finish=4.5m</title></circle>
+<circle cx="165.4" cy="711.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13212 exit=0 solved=False wall=388.8s finish=7.7m</title></circle>
+<circle cx="322.4" cy="587.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13279 exit=0 solved=True wall=1145.0s finish=20.5m</title></circle>
+<circle cx="179.9" cy="701.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13297 exit=0 solved=True wall=452.6s finish=8.9m</title></circle>
+<circle cx="336.3" cy="575.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13315 exit=0 solved=True wall=1219.6s finish=21.6m</title></circle>
+<circle cx="183.6" cy="697.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13343 exit=0 solved=True wall=474.2s finish=9.2m</title></circle>
+<circle cx="476.0" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13344 exit=-2 solved=False wall=1817.5s finish=33.0m</title></circle>
+<circle cx="266.7" cy="630.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13346 exit=0 solved=False wall=882.0s finish=16.0m</title></circle>
+<circle cx="111.8" cy="754.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13363 exit=0 solved=True wall=122.9s finish=3.4m</title></circle>
+<circle cx="162.3" cy="714.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13401 exit=0 solved=False wall=371.8s finish=7.5m</title></circle>
+<circle cx="420.6" cy="509.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13406 exit=0 solved=False wall=1625.1s finish=28.5m</title></circle>
+<circle cx="115.2" cy="752.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13410 exit=0 solved=True wall=139.3s finish=3.7m</title></circle>
+<circle cx="296.6" cy="607.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13417 exit=0 solved=True wall=1024.3s finish=18.4m</title></circle>
+<circle cx="163.1" cy="713.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13449 exit=0 solved=True wall=375.2s finish=7.6m</title></circle>
+<circle cx="154.2" cy="720.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13512 exit=0 solved=False wall=333.9s finish=6.8m</title></circle>
+<circle cx="118.0" cy="749.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13513 exit=0 solved=False wall=157.0s finish=3.9m</title></circle>
+<circle cx="131.8" cy="738.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13516 exit=0 solved=True wall=223.0s finish=5.0m</title></circle>
+<circle cx="127.6" cy="742.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13551 exit=0 solved=False wall=201.7s finish=4.7m</title></circle>
+<circle cx="174.2" cy="704.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13568 exit=0 solved=False wall=433.1s finish=8.5m</title></circle>
+<circle cx="284.5" cy="616.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13569 exit=0 solved=True wall=968.2s finish=17.4m</title></circle>
+<circle cx="250.9" cy="643.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13590 exit=0 solved=True wall=804.9s finish=14.7m</title></circle>
+<circle cx="158.7" cy="722.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13658 exit=0 solved=True wall=320.7s finish=7.2m</title></circle>
+<circle cx="122.5" cy="746.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13670 exit=0 solved=True wall=175.8s finish=4.3m</title></circle>
+<circle cx="186.7" cy="694.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13741 exit=0 solved=True wall=489.3s finish=9.5m</title></circle>
+<circle cx="205.5" cy="680.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13786 exit=0 solved=True wall=579.4s finish=11.0m</title></circle>
+<circle cx="177.1" cy="702.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13794 exit=0 solved=False wall=442.7s finish=8.7m</title></circle>
+<circle cx="240.0" cy="672.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-13807 exit=0 solved=False wall=627.2s finish=13.8m</title></circle>
+<circle cx="177.2" cy="728.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13809 exit=0 solved=True wall=283.4s finish=8.7m</title></circle>
+<circle cx="257.6" cy="664.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13810 exit=0 solved=True wall=675.5s finish=15.2m</title></circle>
+<circle cx="492.2" cy="478.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13820 exit=-2 solved=True wall=1813.0s finish=34.3m</title></circle>
+<circle cx="166.2" cy="738.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13821 exit=0 solved=True wall=223.6s finish=7.8m</title></circle>
+<circle cx="188.1" cy="721.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13837 exit=0 solved=True wall=324.7s finish=9.6m</title></circle>
+<circle cx="270.7" cy="656.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13925 exit=0 solved=True wall=722.4s finish=16.3m</title></circle>
+<circle cx="369.3" cy="578.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-13933 exit=0 solved=True wall=1200.5s finish=24.3m</title></circle>
+<circle cx="494.4" cy="478.8" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-13964 exit=-2 solved=False wall=1810.6s finish=34.4m</title></circle>
+<circle cx="337.7" cy="606.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14007 exit=0 solved=True wall=1032.8s finish=21.7m</title></circle>
+<circle cx="321.7" cy="619.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14011 exit=0 solved=False wall=948.7s finish=20.4m</title></circle>
+<circle cx="310.6" cy="627.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14017 exit=0 solved=True wall=899.2s finish=19.5m</title></circle>
+<circle cx="259.0" cy="669.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14034 exit=0 solved=False wall=642.4s finish=15.3m</title></circle>
+<circle cx="183.7" cy="730.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14053 exit=0 solved=True wall=270.7s finish=9.2m</title></circle>
+<circle cx="186.9" cy="730.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14089 exit=0 solved=True wall=273.8s finish=9.5m</title></circle>
+<circle cx="502.6" cy="478.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-14122 exit=-2 solved=False wall=1810.9s finish=35.1m</title></circle>
+<circle cx="185.2" cy="732.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14140 exit=0 solved=False wall=259.5s finish=9.3m</title></circle>
+<circle cx="226.5" cy="701.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14155 exit=0 solved=False wall=450.8s finish=12.7m</title></circle>
+<circle cx="296.3" cy="644.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14170 exit=0 solved=False wall=796.4s finish=18.4m</title></circle>
+<circle cx="260.3" cy="675.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14238 exit=0 solved=True wall=610.3s finish=15.4m</title></circle>
+<circle cx="510.4" cy="476.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14311 exit=-2 solved=True wall=1822.8s finish=35.7m</title></circle>
+<circle cx="222.3" cy="711.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14315 exit=0 solved=False wall=387.8s finish=12.4m</title></circle>
+<circle cx="208.9" cy="719.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14349 exit=0 solved=True wall=340.0s finish=11.3m</title></circle>
+<circle cx="512.5" cy="477.9" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-14351 exit=-2 solved=False wall=1816.0s finish=35.9m</title></circle>
+<circle cx="198.1" cy="730.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14373 exit=0 solved=True wall=275.3s finish=10.4m</title></circle>
+<circle cx="289.9" cy="657.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14376 exit=0 solved=False wall=720.4s finish=17.8m</title></circle>
+<circle cx="215.2" cy="719.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14404 exit=0 solved=False wall=340.9s finish=11.8m</title></circle>
+<circle cx="284.7" cy="662.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14434 exit=0 solved=False wall=687.9s finish=17.4m</title></circle>
+<circle cx="243.0" cy="695.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14493 exit=0 solved=True wall=486.4s finish=14.0m</title></circle>
+<circle cx="332.9" cy="626.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14500 exit=0 solved=True wall=909.3s finish=21.3m</title></circle>
+<circle cx="234.2" cy="705.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14534 exit=0 solved=False wall=424.4s finish=13.3m</title></circle>
+<circle cx="216.2" cy="719.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14539 exit=0 solved=True wall=336.8s finish=11.9m</title></circle>
+<circle cx="245.2" cy="698.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14559 exit=0 solved=True wall=468.3s finish=14.2m</title></circle>
+<circle cx="249.2" cy="694.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14580 exit=0 solved=False wall=490.2s finish=14.5m</title></circle>
+<circle cx="221.7" cy="722.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14608 exit=0 solved=True wall=322.0s finish=12.3m</title></circle>
+<circle cx="249.8" cy="695.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14631 exit=0 solved=False wall=485.6s finish=14.6m</title></circle>
+<circle cx="211.8" cy="726.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14672 exit=0 solved=True wall=299.2s finish=11.5m</title></circle>
+<circle cx="294.4" cy="661.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14725 exit=0 solved=False wall=691.6s finish=18.2m</title></circle>
+<circle cx="184.7" cy="749.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14752 exit=0 solved=True wall=155.9s finish=9.3m</title></circle>
+<circle cx="240.8" cy="707.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14765 exit=0 solved=True wall=415.2s finish=13.9m</title></circle>
+<circle cx="247.1" cy="706.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14771 exit=0 solved=True wall=420.6s finish=14.4m</title></circle>
+<circle cx="220.5" cy="729.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14787 exit=0 solved=False wall=278.9s finish=12.2m</title></circle>
+<circle cx="275.4" cy="684.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-14792 exit=0 solved=False wall=553.3s finish=16.7m</title></circle>
+<circle cx="307.3" cy="666.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14855 exit=0 solved=True wall=664.2s finish=19.3m</title></circle>
+<circle cx="206.2" cy="741.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14915 exit=0 solved=True wall=207.1s finish=11.1m</title></circle>
+<circle cx="257.8" cy="700.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-14999 exit=0 solved=True wall=457.4s finish=15.2m</title></circle>
+<circle cx="507.2" cy="501.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15022 exit=0 solved=False wall=1669.2s finish=35.5m</title></circle>
+<circle cx="396.6" cy="591.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15037 exit=0 solved=False wall=1119.8s finish=26.5m</title></circle>
+<circle cx="381.4" cy="604.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15098 exit=0 solved=False wall=1044.7s finish=25.3m</title></circle>
+<circle cx="226.0" cy="728.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15103 exit=0 solved=True wall=286.1s finish=12.7m</title></circle>
+<circle cx="208.4" cy="743.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15104 exit=0 solved=True wall=190.1s finish=11.2m</title></circle>
+<circle cx="290.8" cy="678.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15127 exit=0 solved=False wall=588.1s finish=17.9m</title></circle>
+<circle cx="688.3" cy="478.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15128 exit=-2 solved=False wall=1810.9s finish=50.2m</title></circle>
+<circle cx="361.3" cy="624.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15161 exit=0 solved=True wall=922.5s finish=23.6m</title></circle>
+<circle cx="297.6" cy="673.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15252 exit=0 solved=False wall=620.3s finish=18.5m</title></circle>
+<circle cx="346.4" cy="635.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15268 exit=0 solved=True wall=850.3s finish=22.4m</title></circle>
+<circle cx="270.6" cy="695.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15277 exit=0 solved=True wall=484.5s finish=16.3m</title></circle>
+<circle cx="438.9" cy="563.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15278 exit=0 solved=True wall=1295.2s finish=29.9m</title></circle>
+<circle cx="544.4" cy="479.0" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15280 exit=-2 solved=False wall=1809.6s finish=38.5m</title></circle>
+<circle cx="329.1" cy="651.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15315 exit=0 solved=True wall=755.1s finish=21.0m</title></circle>
+<circle cx="240.8" cy="723.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15368 exit=0 solved=True wall=316.8s finish=13.9m</title></circle>
+<circle cx="553.3" cy="476.2" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15375 exit=-2 solved=False wall=1826.7s finish=39.2m</title></circle>
+<circle cx="271.1" cy="702.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15380 exit=0 solved=True wall=443.5s finish=16.3m</title></circle>
+<circle cx="402.0" cy="601.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15382 exit=0 solved=False wall=1062.6s finish=26.9m</title></circle>
+<circle cx="311.4" cy="673.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15467 exit=0 solved=True wall=621.6s finish=19.6m</title></circle>
+<circle cx="287.5" cy="692.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15499 exit=0 solved=True wall=502.5s finish=17.7m</title></circle>
+<circle cx="559.5" cy="477.5" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15503 exit=-2 solved=False wall=1818.4s finish=39.7m</title></circle>
+<circle cx="301.3" cy="683.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15525 exit=0 solved=True wall=561.5s finish=18.8m</title></circle>
+<circle cx="562.7" cy="476.5" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15554 exit=-2 solved=False wall=1824.7s finish=40.0m</title></circle>
+<circle cx="346.3" cy="649.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15561 exit=0 solved=True wall=768.9s finish=22.4m</title></circle>
+<circle cx="562.8" cy="477.7" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15563 exit=-2 solved=False wall=1817.3s finish=40.0m</title></circle>
+<circle cx="234.2" cy="741.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15569 exit=0 solved=True wall=204.5s finish=13.3m</title></circle>
+<circle cx="271.2" cy="711.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15572 exit=0 solved=True wall=387.1s finish=16.3m</title></circle>
+<circle cx="481.4" cy="545.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15629 exit=0 solved=False wall=1405.6s finish=33.4m</title></circle>
+<circle cx="323.5" cy="671.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15695 exit=0 solved=True wall=631.5s finish=20.6m</title></circle>
+<circle cx="279.0" cy="706.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15731 exit=0 solved=True wall=418.6s finish=17.0m</title></circle>
+<circle cx="460.9" cy="565.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15732 exit=0 solved=False wall=1282.7s finish=31.7m</title></circle>
+<circle cx="566.1" cy="479.1" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15741 exit=-2 solved=False wall=1808.7s finish=40.3m</title></circle>
+<circle cx="293.2" cy="697.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15814 exit=0 solved=True wall=471.7s finish=18.1m</title></circle>
+<circle cx="290.7" cy="701.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15851 exit=0 solved=True wall=452.5s finish=17.9m</title></circle>
+<circle cx="281.1" cy="711.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-15863 exit=0 solved=True wall=386.8s finish=17.1m</title></circle>
+<circle cx="264.4" cy="727.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15916 exit=0 solved=False wall=293.0s finish=15.8m</title></circle>
+<circle cx="576.9" cy="477.0" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15930 exit=-2 solved=False wall=1821.8s finish=41.1m</title></circle>
+<circle cx="577.1" cy="478.1" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-15957 exit=-2 solved=False wall=1815.1s finish=41.2m</title></circle>
+<circle cx="556.9" cy="495.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15973 exit=0 solved=False wall=1707.4s finish=39.5m</title></circle>
+<circle cx="337.6" cy="670.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-15987 exit=0 solved=False wall=640.3s finish=21.7m</title></circle>
+<circle cx="441.0" cy="588.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16032 exit=0 solved=True wall=1140.6s finish=30.1m</title></circle>
+<circle cx="579.8" cy="478.0" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-16082 exit=-2 solved=False wall=1815.5s finish=41.4m</title></circle>
+<circle cx="382.0" cy="637.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16100 exit=0 solved=True wall=839.6s finish=25.3m</title></circle>
+<circle cx="288.6" cy="713.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16116 exit=0 solved=True wall=378.4s finish=17.7m</title></circle>
+<circle cx="279.3" cy="722.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16136 exit=0 solved=True wall=319.9s finish=17.0m</title></circle>
+<circle cx="265.0" cy="734.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16139 exit=0 solved=True wall=249.6s finish=15.8m</title></circle>
+<circle cx="319.9" cy="695.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16145 exit=0 solved=True wall=487.4s finish=20.3m</title></circle>
+<circle cx="264.9" cy="735.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16255 exit=0 solved=True wall=244.4s finish=15.8m</title></circle>
+<circle cx="424.7" cy="609.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16256 exit=0 solved=False wall=1009.4s finish=28.8m</title></circle>
+<circle cx="496.4" cy="553.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16263 exit=0 solved=False wall=1356.9s finish=34.6m</title></circle>
+<circle cx="447.0" cy="595.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16315 exit=0 solved=True wall=1096.2s finish=30.6m</title></circle>
+<circle cx="275.4" cy="733.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16333 exit=0 solved=True wall=253.0s finish=16.7m</title></circle>
+<circle cx="287.1" cy="725.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16429 exit=0 solved=True wall=305.4s finish=17.6m</title></circle>
+<circle cx="489.8" cy="567.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16454 exit=0 solved=False wall=1271.4s finish=34.1m</title></circle>
+<circle cx="297.0" cy="719.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16485 exit=0 solved=True wall=337.5s finish=18.4m</title></circle>
+<circle cx="321.1" cy="701.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16493 exit=0 solved=True wall=450.6s finish=20.4m</title></circle>
+<circle cx="390.1" cy="647.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16502 exit=0 solved=False wall=781.5s finish=26.0m</title></circle>
+<circle cx="302.2" cy="717.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16527 exit=0 solved=True wall=350.0s finish=18.8m</title></circle>
+<circle cx="604.0" cy="476.9" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>django__django-16560 exit=-2 solved=False wall=1822.3s finish=43.3m</title></circle>
+<circle cx="282.1" cy="738.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16569 exit=0 solved=True wall=226.2s finish=17.2m</title></circle>
+<circle cx="293.2" cy="728.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16595 exit=0 solved=True wall=286.6s finish=18.1m</title></circle>
+<circle cx="317.2" cy="716.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16612 exit=0 solved=True wall=355.0s finish=20.1m</title></circle>
+<circle cx="370.8" cy="672.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16631 exit=0 solved=False wall=625.2s finish=24.4m</title></circle>
+<circle cx="294.8" cy="733.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16642 exit=0 solved=True wall=251.9s finish=18.2m</title></circle>
+<circle cx="388.8" cy="659.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16661 exit=0 solved=True wall=704.0s finish=25.9m</title></circle>
+<circle cx="349.4" cy="694.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16662 exit=0 solved=True wall=489.7s finish=22.7m</title></circle>
+<circle cx="325.8" cy="714.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16667 exit=0 solved=False wall=372.8s finish=20.8m</title></circle>
+<circle cx="295.1" cy="739.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16801 exit=0 solved=True wall=219.8s finish=18.3m</title></circle>
+<circle cx="471.0" cy="601.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16819 exit=0 solved=False wall=1062.8s finish=32.5m</title></circle>
+<circle cx="336.1" cy="709.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16877 exit=0 solved=False wall=402.2s finish=21.6m</title></circle>
+<circle cx="304.8" cy="733.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16899 exit=0 solved=True wall=255.3s finish=19.1m</title></circle>
+<circle cx="344.9" cy="703.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-16901 exit=0 solved=True wall=435.8s finish=22.3m</title></circle>
+<circle cx="533.7" cy="554.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16938 exit=0 solved=False wall=1346.8s finish=37.6m</title></circle>
+<circle cx="366.1" cy="688.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-16950 exit=1 solved=False wall=528.1s finish=24.0m</title></circle>
+<circle cx="307.7" cy="736.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-17029 exit=0 solved=True wall=236.9s finish=19.3m</title></circle>
+<circle cx="421.1" cy="646.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>django__django-17084 exit=0 solved=False wall=787.1s finish=28.5m</title></circle>
+<circle cx="497.1" cy="591.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-17087 exit=0 solved=True wall=1122.7s finish=34.7m</title></circle>
+<circle cx="343.3" cy="713.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-7530 exit=0 solved=True wall=376.8s finish=22.2m</title></circle>
+<circle cx="312.9" cy="738.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>django__django-9296 exit=0 solved=True wall=225.8s finish=19.7m</title></circle>
+<circle cx="376.7" cy="696.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-13989 exit=0 solved=True wall=479.0s finish=24.9m</title></circle>
+<circle cx="509.9" cy="593.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-14623 exit=0 solved=True wall=1110.1s finish=35.7m</title></circle>
+<circle cx="528.6" cy="574.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-20488 exit=0 solved=True wall=1227.6s finish=37.2m</title></circle>
+<circle cx="363.1" cy="705.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-20676 exit=0 solved=False wall=424.8s finish=23.8m</title></circle>
+<circle cx="322.0" cy="743.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-20826 exit=1 solved=False wall=190.1s finish=20.5m</title></circle>
+<circle cx="340.3" cy="725.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-20859 exit=0 solved=True wall=303.5s finish=21.9m</title></circle>
+<circle cx="483.5" cy="613.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-21568 exit=0 solved=False wall=985.2s finish=33.6m</title></circle>
+<circle cx="329.1" cy="734.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-22719 exit=0 solved=True wall=246.0s finish=21.0m</title></circle>
+<circle cx="457.4" cy="634.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-22865 exit=0 solved=False wall=860.5s finish=31.4m</title></circle>
+<circle cx="410.1" cy="672.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-22871 exit=0 solved=True wall=627.0s finish=27.6m</title></circle>
+<circle cx="501.2" cy="603.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-23299 exit=0 solved=False wall=1049.0s finish=35.0m</title></circle>
+<circle cx="407.5" cy="691.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-23314 exit=0 solved=True wall=513.8s finish=27.4m</title></circle>
+<circle cx="356.7" cy="719.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-23412 exit=0 solved=True wall=340.1s finish=23.3m</title></circle>
+<circle cx="626.0" cy="507.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-23476 exit=0 solved=False wall=1635.7s finish=45.1m</title></circle>
+<circle cx="640.9" cy="501.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-24026 exit=0 solved=True wall=1669.6s finish=46.3m</title></circle>
+<circle cx="428.2" cy="689.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-24149 exit=0 solved=True wall=521.0s finish=29.1m</title></circle>
+<circle cx="686.2" cy="476.4" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>matplotlib__matplotlib-24177 exit=-2 solved=False wall=1825.1s finish=50.0m</title></circle>
+<circle cx="366.8" cy="722.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-24570 exit=0 solved=True wall=320.8s finish=24.1m</title></circle>
+<circle cx="359.0" cy="738.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-24627 exit=0 solved=False wall=224.6s finish=23.5m</title></circle>
+<circle cx="379.4" cy="716.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-24637 exit=0 solved=True wall=356.1s finish=25.1m</title></circle>
+<circle cx="402.5" cy="701.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-24870 exit=0 solved=False wall=450.1s finish=27.0m</title></circle>
+<circle cx="375.8" cy="720.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-24970 exit=0 solved=True wall=335.6s finish=24.8m</title></circle>
+<circle cx="340.5" cy="749.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-25122 exit=0 solved=True wall=153.5s finish=22.0m</title></circle>
+<circle cx="391.8" cy="718.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-25287 exit=0 solved=True wall=344.4s finish=26.1m</title></circle>
+<circle cx="643.8" cy="509.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-25311 exit=0 solved=True wall=1620.2s finish=46.6m</title></circle>
+<circle cx="417.4" cy="691.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-25332 exit=0 solved=True wall=513.2s finish=28.2m</title></circle>
+<circle cx="486.9" cy="636.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-25479 exit=0 solved=False wall=848.2s finish=33.8m</title></circle>
+<circle cx="495.3" cy="631.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-25775 exit=0 solved=False wall=875.2s finish=34.5m</title></circle>
+<circle cx="649.0" cy="509.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-25960 exit=1 solved=False wall=1621.7s finish=47.0m</title></circle>
+<circle cx="372.1" cy="737.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-26113 exit=0 solved=True wall=227.2s finish=24.5m</title></circle>
+<circle cx="564.7" cy="593.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-26208 exit=1 solved=False wall=1108.1s finish=40.2m</title></circle>
+<circle cx="687.9" cy="476.6" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>matplotlib__matplotlib-26291 exit=-2 solved=False wall=1823.8s finish=50.2m</title></circle>
+<circle cx="390.5" cy="720.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>matplotlib__matplotlib-26342 exit=0 solved=True wall=331.5s finish=26.0m</title></circle>
+<circle cx="390.3" cy="718.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>matplotlib__matplotlib-26466 exit=0 solved=False wall=346.9s finish=26.0m</title></circle>
+<circle cx="437.4" cy="672.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>mwaskom__seaborn-3069 exit=0 solved=False wall=628.9s finish=29.8m</title></circle>
+<circle cx="457.9" cy="660.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>mwaskom__seaborn-3187 exit=0 solved=False wall=697.8s finish=31.5m</title></circle>
+<circle cx="337.9" cy="750.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pallets__flask-5014 exit=0 solved=True wall=152.8s finish=21.7m</title></circle>
+<circle cx="356.0" cy="743.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>psf__requests-1142 exit=0 solved=False wall=190.4s finish=23.2m</title></circle>
+<circle cx="454.3" cy="659.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>psf__requests-2931 exit=0 solved=True wall=708.5s finish=31.2m</title></circle>
+<circle cx="465.7" cy="651.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>psf__requests-5414 exit=0 solved=True wall=752.6s finish=32.1m</title></circle>
+<circle cx="551.9" cy="584.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>psf__requests-6028 exit=0 solved=False wall=1166.4s finish=39.1m</title></circle>
+<circle cx="494.6" cy="632.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-2905 exit=0 solved=True wall=870.1s finish=34.5m</title></circle>
+<circle cx="497.3" cy="631.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-3095 exit=0 solved=True wall=874.5s finish=34.7m</title></circle>
+<circle cx="358.3" cy="743.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-3151 exit=0 solved=True wall=192.5s finish=23.4m</title></circle>
+<circle cx="370.2" cy="736.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-3305 exit=0 solved=True wall=237.7s finish=24.4m</title></circle>
+<circle cx="373.7" cy="732.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-3677 exit=0 solved=True wall=257.6s finish=24.7m</title></circle>
+<circle cx="357.7" cy="757.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-3993 exit=1 solved=False wall=109.4s finish=23.4m</title></circle>
+<circle cx="361.2" cy="748.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4075 exit=0 solved=True wall=164.6s finish=23.6m</title></circle>
+<circle cx="470.7" cy="664.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4094 exit=0 solved=True wall=673.7s finish=32.5m</title></circle>
+<circle cx="504.2" cy="637.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4356 exit=0 solved=True wall=838.9s finish=35.2m</title></circle>
+<circle cx="354.7" cy="757.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4629 exit=0 solved=True wall=105.8s finish=23.1m</title></circle>
+<circle cx="535.7" cy="620.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-4687 exit=0 solved=False wall=945.0s finish=37.8m</title></circle>
+<circle cx="469.8" cy="666.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4695 exit=0 solved=True wall=660.9s finish=32.4m</title></circle>
+<circle cx="435.7" cy="693.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-4966 exit=0 solved=True wall=497.1s finish=29.7m</title></circle>
+<circle cx="447.6" cy="685.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-6461 exit=0 solved=False wall=549.7s finish=30.6m</title></circle>
+<circle cx="454.2" cy="680.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-6599 exit=0 solved=False wall=576.6s finish=31.2m</title></circle>
+<circle cx="545.1" cy="617.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-6721 exit=0 solved=True wall=961.1s finish=38.6m</title></circle>
+<circle cx="617.1" cy="562.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-6744 exit=0 solved=True wall=1300.2s finish=44.4m</title></circle>
+<circle cx="442.8" cy="697.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-6938 exit=0 solved=False wall=472.2s finish=30.3m</title></circle>
+<circle cx="388.6" cy="742.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-6992 exit=0 solved=False wall=196.5s finish=25.9m</title></circle>
+<circle cx="506.1" cy="649.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pydata__xarray-7229 exit=0 solved=False wall=770.1s finish=35.4m</title></circle>
+<circle cx="405.8" cy="728.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-7233 exit=0 solved=True wall=286.7s finish=27.3m</title></circle>
+<circle cx="507.4" cy="647.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pydata__xarray-7393 exit=0 solved=True wall=782.4s finish=35.5m</title></circle>
+<circle cx="583.4" cy="584.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pylint-dev__pylint-4551 exit=0 solved=False wall=1164.5s finish=41.7m</title></circle>
+<circle cx="433.3" cy="704.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pylint-dev__pylint-4604 exit=0 solved=False wall=430.4s finish=29.5m</title></circle>
+<circle cx="422.7" cy="715.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pylint-dev__pylint-4661 exit=0 solved=False wall=361.4s finish=28.6m</title></circle>
+<circle cx="444.4" cy="698.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pylint-dev__pylint-4970 exit=0 solved=False wall=466.0s finish=30.4m</title></circle>
+<circle cx="530.6" cy="632.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pylint-dev__pylint-6386 exit=0 solved=True wall=872.9s finish=37.4m</title></circle>
+<circle cx="588.5" cy="589.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pylint-dev__pylint-6528 exit=0 solved=True wall=1131.5s finish=42.1m</title></circle>
+<circle cx="407.8" cy="733.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pylint-dev__pylint-6903 exit=0 solved=True wall=256.8s finish=27.4m</title></circle>
+<circle cx="424.1" cy="723.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pylint-dev__pylint-7080 exit=0 solved=False wall=316.7s finish=28.7m</title></circle>
+<circle cx="422.9" cy="725.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pylint-dev__pylint-7277 exit=0 solved=True wall=305.4s finish=28.6m</title></circle>
+<circle cx="552.8" cy="624.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pylint-dev__pylint-8898 exit=0 solved=True wall=921.6s finish=39.2m</title></circle>
+<circle cx="506.5" cy="661.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pytest-dev__pytest-10051 exit=0 solved=False wall=694.3s finish=35.4m</title></circle>
+<circle cx="434.4" cy="720.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-10081 exit=0 solved=True wall=336.1s finish=29.6m</title></circle>
+<circle cx="583.6" cy="601.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pytest-dev__pytest-10356 exit=0 solved=False wall=1061.8s finish=41.7m</title></circle>
+<circle cx="408.7" cy="742.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-5262 exit=0 solved=True wall=198.1s finish=27.5m</title></circle>
+<circle cx="552.3" cy="628.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-5631 exit=0 solved=True wall=896.5s finish=39.1m</title></circle>
+<circle cx="509.0" cy="664.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-5787 exit=0 solved=True wall=675.2s finish=35.6m</title></circle>
+<circle cx="396.9" cy="753.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-5809 exit=0 solved=True wall=131.9s finish=26.5m</title></circle>
+<circle cx="544.4" cy="636.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pytest-dev__pytest-5840 exit=0 solved=False wall=845.5s finish=38.5m</title></circle>
+<circle cx="631.6" cy="571.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pytest-dev__pytest-6197 exit=0 solved=False wall=1247.0s finish=45.6m</title></circle>
+<circle cx="437.3" cy="726.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-6202 exit=0 solved=True wall=299.6s finish=29.8m</title></circle>
+<circle cx="509.9" cy="669.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>pytest-dev__pytest-7205 exit=0 solved=False wall=642.8s finish=35.7m</title></circle>
+<circle cx="640.5" cy="565.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7236 exit=0 solved=True wall=1278.2s finish=46.3m</title></circle>
+<circle cx="437.4" cy="728.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7324 exit=0 solved=True wall=286.2s finish=29.8m</title></circle>
+<circle cx="434.3" cy="732.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7432 exit=0 solved=True wall=258.8s finish=29.6m</title></circle>
+<circle cx="588.4" cy="610.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7490 exit=0 solved=True wall=1006.2s finish=42.1m</title></circle>
+<circle cx="535.6" cy="654.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7521 exit=0 solved=True wall=739.4s finish=37.8m</title></circle>
+<circle cx="437.8" cy="732.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7571 exit=0 solved=True wall=262.5s finish=29.9m</title></circle>
+<circle cx="418.5" cy="747.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-7982 exit=0 solved=True wall=166.8s finish=28.3m</title></circle>
+<circle cx="477.2" cy="703.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>pytest-dev__pytest-8399 exit=0 solved=True wall=437.8s finish=33.1m</title></circle>
+<circle cx="430.8" cy="743.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-10297 exit=0 solved=True wall=194.7s finish=29.3m</title></circle>
+<circle cx="434.4" cy="740.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-10844 exit=0 solved=True wall=213.5s finish=29.6m</title></circle>
+<circle cx="463.6" cy="723.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-10908 exit=0 solved=True wall=315.9s finish=31.9m</title></circle>
+<circle cx="522.1" cy="676.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>scikit-learn__scikit-learn-11310 exit=0 solved=False wall=600.0s finish=36.7m</title></circle>
+<circle cx="439.4" cy="743.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-11578 exit=0 solved=True wall=192.3s finish=30.0m</title></circle>
+<circle cx="418.7" cy="758.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-12585 exit=0 solved=True wall=100.9s finish=28.3m</title></circle>
+<circle cx="456.6" cy="729.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-12682 exit=0 solved=True wall=278.4s finish=31.4m</title></circle>
+<circle cx="448.2" cy="737.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>scikit-learn__scikit-learn-12973 exit=0 solved=False wall=230.9s finish=30.7m</title></circle>
+<circle cx="614.3" cy="604.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13124 exit=0 solved=False wall=1041.0s finish=44.2m</title></circle>
+<circle cx="446.2" cy="743.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13135 exit=0 solved=True wall=193.0s finish=30.5m</title></circle>
+<circle cx="456.5" cy="735.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13142 exit=0 solved=True wall=244.7s finish=31.4m</title></circle>
+<circle cx="483.5" cy="714.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13328 exit=0 solved=True wall=367.4s finish=33.6m</title></circle>
+<circle cx="440.7" cy="750.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13439 exit=0 solved=True wall=149.6s finish=30.1m</title></circle>
+<circle cx="466.8" cy="731.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13496 exit=0 solved=True wall=269.2s finish=32.2m</title></circle>
+<circle cx="434.4" cy="758.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-13779 exit=0 solved=True wall=98.9s finish=29.6m</title></circle>
+<circle cx="448.0" cy="747.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14053 exit=0 solved=True wall=165.7s finish=30.7m</title></circle>
+<circle cx="606.8" cy="624.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14087 exit=0 solved=True wall=917.8s finish=43.6m</title></circle>
+<circle cx="437.6" cy="757.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14141 exit=0 solved=True wall=105.7s finish=29.8m</title></circle>
+<circle cx="446.8" cy="752.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14496 exit=0 solved=True wall=139.6s finish=30.6m</title></circle>
+<circle cx="471.4" cy="731.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14629 exit=0 solved=True wall=263.5s finish=32.6m</title></circle>
+<circle cx="446.3" cy="754.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14710 exit=0 solved=True wall=128.0s finish=30.5m</title></circle>
+<circle cx="500.1" cy="717.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-14983 exit=0 solved=True wall=354.0s finish=34.9m</title></circle>
+<circle cx="460.8" cy="749.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-15100 exit=0 solved=True wall=155.8s finish=31.7m</title></circle>
+<circle cx="479.2" cy="735.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>scikit-learn__scikit-learn-9288 exit=0 solved=True wall=243.1s finish=33.2m</title></circle>
+<circle cx="490.6" cy="726.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-10323 exit=0 solved=True wall=296.6s finish=34.1m</title></circle>
+<circle cx="634.7" cy="610.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-10449 exit=0 solved=False wall=1004.3s finish=45.8m</title></circle>
+<circle cx="454.9" cy="755.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-10466 exit=0 solved=True wall=120.9s finish=31.2m</title></circle>
+<circle cx="664.1" cy="589.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-10614 exit=0 solved=False wall=1136.7s finish=48.2m</title></circle>
+<circle cx="576.6" cy="658.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-10673 exit=0 solved=True wall=709.5s finish=41.1m</title></circle>
+<circle cx="640.2" cy="608.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-11445 exit=0 solved=False wall=1016.7s finish=46.3m</title></circle>
+<circle cx="643.5" cy="606.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-11510 exit=0 solved=False wall=1029.8s finish=46.6m</title></circle>
+<circle cx="601.9" cy="643.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-7440 exit=0 solved=False wall=804.2s finish=43.2m</title></circle>
+<circle cx="599.2" cy="649.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-7454 exit=0 solved=False wall=769.8s finish=43.0m</title></circle>
+<circle cx="492.9" cy="734.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-7462 exit=0 solved=False wall=246.7s finish=34.3m</title></circle>
+<circle cx="660.4" cy="602.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-7590 exit=0 solved=False wall=1051.9s finish=47.9m</title></circle>
+<circle cx="604.4" cy="646.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-7748 exit=0 solved=False wall=785.6s finish=43.4m</title></circle>
+<circle cx="539.4" cy="698.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-7757 exit=0 solved=True wall=465.3s finish=38.1m</title></circle>
+<circle cx="514.4" cy="718.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-7889 exit=0 solved=True wall=343.4s finish=36.1m</title></circle>
+<circle cx="531.0" cy="705.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-7910 exit=0 solved=True wall=422.4s finish=37.4m</title></circle>
+<circle cx="609.3" cy="645.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8035 exit=0 solved=True wall=793.8s finish=43.8m</title></circle>
+<circle cx="559.4" cy="685.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8056 exit=0 solved=True wall=547.9s finish=39.7m</title></circle>
+<circle cx="556.7" cy="687.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8120 exit=0 solved=True wall=534.7s finish=39.5m</title></circle>
+<circle cx="630.2" cy="629.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8265 exit=0 solved=True wall=887.8s finish=45.5m</title></circle>
+<circle cx="668.1" cy="598.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8459 exit=0 solved=True wall=1082.1s finish=48.5m</title></circle>
+<circle cx="599.5" cy="653.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-8548 exit=0 solved=False wall=740.2s finish=43.0m</title></circle>
+<circle cx="612.2" cy="645.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8551 exit=0 solved=True wall=794.5s finish=44.0m</title></circle>
+<circle cx="613.6" cy="642.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8593 exit=0 solved=True wall=809.4s finish=44.1m</title></circle>
+<circle cx="547.0" cy="699.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8595 exit=0 solved=True wall=464.6s finish=38.7m</title></circle>
+<circle cx="574.8" cy="676.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8621 exit=0 solved=True wall=604.9s finish=41.0m</title></circle>
+<circle cx="642.4" cy="623.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-8638 exit=0 solved=False wall=923.8s finish=46.5m</title></circle>
+<circle cx="539.5" cy="707.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-8721 exit=0 solved=True wall=415.7s finish=38.1m</title></circle>
+<circle cx="790.5" cy="507.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9229 exit=0 solved=False wall=1634.0s finish=58.5m</title></circle>
+<circle cx="617.8" cy="645.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9230 exit=0 solved=False wall=792.1s finish=44.5m</title></circle>
+<circle cx="605.0" cy="655.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9258 exit=0 solved=False wall=728.8s finish=43.4m</title></circle>
+<circle cx="571.7" cy="683.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9281 exit=0 solved=True wall=556.6s finish=40.7m</title></circle>
+<circle cx="482.0" cy="755.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9320 exit=0 solved=True wall=119.9s finish=33.4m</title></circle>
+<circle cx="482.1" cy="755.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9367 exit=0 solved=True wall=120.1s finish=33.5m</title></circle>
+<circle cx="703.9" cy="579.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9461 exit=0 solved=False wall=1192.6s finish=51.5m</title></circle>
+<circle cx="765.6" cy="539.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9591 exit=1 solved=False wall=1438.4s finish=56.5m</title></circle>
+<circle cx="571.7" cy="689.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sphinx-doc__sphinx-9602 exit=0 solved=False wall=525.6s finish=40.7m</title></circle>
+<circle cx="594.1" cy="670.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9658 exit=0 solved=True wall=637.3s finish=42.5m</title></circle>
+<circle cx="532.4" cy="722.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9673 exit=0 solved=True wall=324.0s finish=37.5m</title></circle>
+<circle cx="517.9" cy="734.0" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9698 exit=0 solved=True wall=250.5s finish=36.4m</title></circle>
+<circle cx="524.5" cy="728.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sphinx-doc__sphinx-9711 exit=0 solved=True wall=283.1s finish=36.9m</title></circle>
+<circle cx="490.9" cy="754.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-11618 exit=0 solved=True wall=123.7s finish=34.2m</title></circle>
+<circle cx="555.3" cy="703.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-12096 exit=0 solved=True wall=438.5s finish=39.4m</title></circle>
+<circle cx="734.5" cy="561.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-12419 exit=0 solved=True wall=1303.9s finish=53.9m</title></circle>
+<circle cx="531.1" cy="723.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-12481 exit=0 solved=True wall=316.0s finish=37.4m</title></circle>
+<circle cx="630.5" cy="644.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-12489 exit=0 solved=True wall=797.4s finish=45.5m</title></circle>
+<circle cx="568.2" cy="693.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13031 exit=0 solved=False wall=498.1s finish=40.4m</title></circle>
+<circle cx="566.5" cy="697.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13091 exit=0 solved=False wall=477.1s finish=40.3m</title></circle>
+<circle cx="504.5" cy="747.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13372 exit=0 solved=True wall=167.9s finish=35.3m</title></circle>
+<circle cx="506.9" cy="745.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13480 exit=0 solved=True wall=181.8s finish=35.5m</title></circle>
+<circle cx="547.2" cy="714.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13551 exit=0 solved=True wall=371.0s finish=38.7m</title></circle>
+<circle cx="595.1" cy="680.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13615 exit=0 solved=True wall=577.2s finish=42.6m</title></circle>
+<circle cx="506.3" cy="745.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13647 exit=0 solved=True wall=180.5s finish=35.4m</title></circle>
+<circle cx="648.1" cy="634.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13757 exit=0 solved=False wall=859.2s finish=46.9m</title></circle>
+<circle cx="524.3" cy="733.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13798 exit=0 solved=False wall=254.3s finish=36.9m</title></circle>
+<circle cx="845.6" cy="478.0" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>sympy__sympy-13852 exit=-2 solved=False wall=1815.4s finish=63.0m</title></circle>
+<circle cx="535.7" cy="727.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-13877 exit=0 solved=True wall=289.8s finish=37.8m</title></circle>
+<circle cx="629.0" cy="656.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13878 exit=0 solved=False wall=726.6s finish=45.4m</title></circle>
+<circle cx="623.2" cy="659.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-13974 exit=0 solved=False wall=709.2s finish=44.9m</title></circle>
+<circle cx="642.3" cy="645.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-14248 exit=1 solved=False wall=789.6s finish=46.5m</title></circle>
+<circle cx="554.1" cy="714.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-14531 exit=0 solved=True wall=372.0s finish=39.3m</title></circle>
+<circle cx="569.4" cy="702.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-14711 exit=0 solved=True wall=442.5s finish=40.5m</title></circle>
+<circle cx="576.4" cy="697.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-14976 exit=0 solved=True wall=474.6s finish=41.1m</title></circle>
+<circle cx="555.1" cy="718.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-15017 exit=0 solved=True wall=346.1s finish=39.4m</title></circle>
+<circle cx="603.2" cy="680.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-15345 exit=0 solved=True wall=575.9s finish=43.3m</title></circle>
+<circle cx="567.5" cy="710.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-15349 exit=0 solved=True wall=393.8s finish=40.4m</title></circle>
+<circle cx="521.0" cy="750.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-15599 exit=0 solved=False wall=150.4s finish=36.6m</title></circle>
+<circle cx="539.3" cy="737.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-15809 exit=0 solved=False wall=231.4s finish=38.1m</title></circle>
+<circle cx="617.1" cy="673.9" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-15875 exit=0 solved=False wall=617.9s finish=44.4m</title></circle>
+<circle cx="656.9" cy="643.6" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-15976 exit=0 solved=False wall=803.5s finish=47.6m</title></circle>
+<circle cx="561.6" cy="731.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-16450 exit=0 solved=True wall=263.7s finish=39.9m</title></circle>
+<circle cx="628.0" cy="669.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-16597 exit=0 solved=False wall=643.8s finish=45.3m</title></circle>
+<circle cx="561.4" cy="724.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-16766 exit=0 solved=True wall=309.7s finish=39.9m</title></circle>
+<circle cx="872.7" cy="477.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-16792 exit=-2 solved=True wall=1820.4s finish=65.2m</title></circle>
+<circle cx="538.1" cy="744.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-16886 exit=0 solved=True wall=188.2s finish=38.0m</title></circle>
+<circle cx="579.7" cy="733.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-17139 exit=0 solved=True wall=253.0s finish=41.4m</title></circle>
+<circle cx="574.6" cy="717.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-17318 exit=0 solved=False wall=352.1s finish=41.0m</title></circle>
+<circle cx="593.3" cy="702.0" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-17630 exit=0 solved=False wall=446.0s finish=42.5m</title></circle>
+<circle cx="578.5" cy="716.8" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-17655 exit=0 solved=False wall=355.5s finish=41.3m</title></circle>
+<circle cx="571.3" cy="724.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-18189 exit=0 solved=True wall=307.4s finish=40.7m</title></circle>
+<circle cx="568.6" cy="737.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-18199 exit=0 solved=False wall=227.7s finish=40.5m</title></circle>
+<circle cx="584.9" cy="712.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-18211 exit=0 solved=True wall=383.2s finish=41.8m</title></circle>
+<circle cx="674.9" cy="641.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-18698 exit=0 solved=False wall=818.7s finish=49.1m</title></circle>
+<circle cx="627.8" cy="679.7" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-18763 exit=0 solved=False wall=582.7s finish=45.3m</title></circle>
+<circle cx="1030.0" cy="476.6" r="4.4" fill="#c2410c" fill-opacity="0.72"><title>sympy__sympy-19040 exit=-2 solved=False wall=1824.1s finish=77.9m</title></circle>
+<circle cx="553.7" cy="739.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-19346 exit=0 solved=True wall=216.4s finish=39.3m</title></circle>
+<circle cx="644.4" cy="670.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-19495 exit=0 solved=True wall=641.0s finish=46.6m</title></circle>
+<circle cx="544.8" cy="749.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-19637 exit=0 solved=True wall=154.4s finish=38.5m</title></circle>
+<circle cx="588.3" cy="715.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-19783 exit=0 solved=True wall=362.3s finish=42.1m</title></circle>
+<circle cx="554.5" cy="742.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-19954 exit=0 solved=True wall=197.7s finish=39.3m</title></circle>
+<circle cx="608.9" cy="700.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-20154 exit=0 solved=True wall=454.6s finish=43.7m</title></circle>
+<circle cx="676.2" cy="647.3" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-20428 exit=1 solved=False wall=780.6s finish=49.2m</title></circle>
+<circle cx="632.2" cy="685.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-20438 exit=0 solved=False wall=547.6s finish=45.6m</title></circle>
+<circle cx="609.7" cy="699.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-20590 exit=0 solved=True wall=464.0s finish=43.8m</title></circle>
+<circle cx="579.9" cy="725.2" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-20801 exit=0 solved=True wall=304.6s finish=41.4m</title></circle>
+<circle cx="653.1" cy="666.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-20916 exit=0 solved=False wall=665.1s finish=47.3m</title></circle>
+<circle cx="622.6" cy="694.3" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-21379 exit=0 solved=True wall=493.5s finish=44.9m</title></circle>
+<circle cx="598.2" cy="712.1" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-21596 exit=0 solved=False wall=384.5s finish=42.9m</title></circle>
+<circle cx="725.0" cy="612.4" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-21612 exit=0 solved=False wall=994.0s finish=53.2m</title></circle>
+<circle cx="581.0" cy="728.1" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-21847 exit=0 solved=True wall=286.9s finish=41.5m</title></circle>
+<circle cx="618.7" cy="702.5" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-21930 exit=0 solved=False wall=443.1s finish=44.5m</title></circle>
+<circle cx="671.3" cy="662.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-22080 exit=0 solved=False wall=689.4s finish=48.8m</title></circle>
+<circle cx="637.1" cy="689.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-22456 exit=0 solved=True wall=522.6s finish=46.0m</title></circle>
+<circle cx="584.4" cy="734.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-22714 exit=0 solved=True wall=248.4s finish=41.8m</title></circle>
+<circle cx="576.2" cy="739.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-22914 exit=0 solved=True wall=216.5s finish=41.1m</title></circle>
+<circle cx="617.5" cy="710.5" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-23262 exit=0 solved=True wall=394.1s finish=44.4m</title></circle>
+<circle cx="683.0" cy="659.2" r="4.4" fill="#b42318" fill-opacity="0.72"><title>sympy__sympy-23413 exit=0 solved=False wall=707.8s finish=49.8m</title></circle>
+<circle cx="587.8" cy="735.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-23534 exit=0 solved=True wall=239.0s finish=42.0m</title></circle>
+<circle cx="565.0" cy="754.6" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-23824 exit=0 solved=True wall=124.6s finish=40.2m</title></circle>
+<circle cx="620.0" cy="710.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-23950 exit=0 solved=True wall=392.3s finish=44.6m</title></circle>
+<circle cx="580.5" cy="744.4" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24066 exit=0 solved=True wall=187.0s finish=41.4m</title></circle>
+<circle cx="581.6" cy="744.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24213 exit=0 solved=True wall=184.4s finish=41.5m</title></circle>
+<circle cx="615.9" cy="716.9" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24443 exit=0 solved=True wall=355.4s finish=44.3m</title></circle>
+<circle cx="600.8" cy="729.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24539 exit=0 solved=True wall=276.7s finish=43.1m</title></circle>
+<circle cx="603.8" cy="728.7" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24562 exit=0 solved=True wall=282.8s finish=43.3m</title></circle>
+<circle cx="653.6" cy="689.8" r="3.8" fill="#1b7f4c" fill-opacity="0.72"><title>sympy__sympy-24661 exit=0 solved=True wall=520.6s finish=47.4m</title></circle>
+<text x="760.0" y="497.0" font-size="12" fill="#5b6573" font-weight="400" text-anchor="start">green=resolved  red=failed  orange=exit -2</text>
+<line x1="254.8" y1="475.0" x2="254.8" y2="775.0" stroke="#98a2b3" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="258.8" y="489.0" font-size="11" fill="#667085" font-weight="400" text-anchor="start">15m</text>
+<rect x="1100.0" y="475.0" width="430.0" height="300.0" fill="#ffffff" stroke="#d8dee8" />
+<text x="1100.0" y="463.0" font-size="18" fill="#20242a" font-weight="700" text-anchor="start">Claude wall-time buckets</text>
+<text x="1058.0" y="625.0" font-size="13" fill="#5b6573" font-weight="400" text-anchor="middle">samples</text>
+<rect x="1109.8" y="562.9" width="41.8" height="212.1" fill="#1b7f4c" stroke="none" />
+<rect x="1109.8" y="515.1" width="41.8" height="47.8" fill="#b42318" stroke="none" />
+<text x="1130.7" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">0-5</text>
+<text x="1130.7" y="510.1" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">136</text>
+<rect x="1171.3" y="568.6" width="41.8" height="206.4" fill="#1b7f4c" stroke="none" />
+<rect x="1171.3" y="475.0" width="41.8" height="93.6" fill="#b42318" stroke="none" />
+<text x="1192.1" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">5-10</text>
+<text x="1192.1" y="470.0" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">157</text>
+<rect x="1232.7" y="700.5" width="41.8" height="74.5" fill="#1b7f4c" stroke="none" />
+<rect x="1232.7" y="618.3" width="41.8" height="82.2" fill="#b42318" stroke="none" />
+<text x="1253.6" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">10-15</text>
+<text x="1253.6" y="613.3" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">82</text>
+<rect x="1294.1" y="738.7" width="41.8" height="36.3" fill="#1b7f4c" stroke="none" />
+<rect x="1294.1" y="689.0" width="41.8" height="49.7" fill="#b42318" stroke="none" />
+<text x="1315.0" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">15-20</text>
+<text x="1315.0" y="684.0" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">45</text>
+<rect x="1355.5" y="759.7" width="41.8" height="15.3" fill="#1b7f4c" stroke="none" />
+<rect x="1355.5" y="742.5" width="41.8" height="17.2" fill="#b42318" stroke="none" />
+<text x="1376.4" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">20-25</text>
+<text x="1376.4" y="737.5" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">17</text>
+<rect x="1417.0" y="763.5" width="41.8" height="11.5" fill="#1b7f4c" stroke="none" />
+<rect x="1417.0" y="750.2" width="41.8" height="13.4" fill="#b42318" stroke="none" />
+<text x="1437.9" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">25-30</text>
+<text x="1437.9" y="745.2" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">13</text>
+<rect x="1478.4" y="769.3" width="41.8" height="5.7" fill="#1b7f4c" stroke="none" />
+<rect x="1478.4" y="767.4" width="41.8" height="1.9" fill="#b42318" stroke="none" />
+<rect x="1478.4" y="710.0" width="41.8" height="57.3" fill="#c2410c" stroke="none" />
+<text x="1499.3" y="793.0" font-size="11" fill="#667085" font-weight="400" text-anchor="middle">30+</text>
+<text x="1499.3" y="705.0" font-size="11" fill="#344054" font-weight="600" text-anchor="middle">34</text>
+<line x1="1100.0" y1="775.0" x2="1530.0" y2="775.0" stroke="#edf1f5" stroke-width="1" />
+<text x="1092.0" y="779.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">0</text>
+<line x1="1100.0" y1="700.0" x2="1530.0" y2="700.0" stroke="#edf1f5" stroke-width="1" />
+<text x="1092.0" y="704.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">39</text>
+<line x1="1100.0" y1="625.0" x2="1530.0" y2="625.0" stroke="#edf1f5" stroke-width="1" />
+<text x="1092.0" y="629.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">78</text>
+<line x1="1100.0" y1="550.0" x2="1530.0" y2="550.0" stroke="#edf1f5" stroke-width="1" />
+<text x="1092.0" y="554.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">118</text>
+<line x1="1100.0" y1="475.0" x2="1530.0" y2="475.0" stroke="#edf1f5" stroke-width="1" />
+<text x="1092.0" y="479.0" font-size="11" fill="#667085" font-weight="400" text-anchor="end">157</text>
+<text x="1315.0" y="813.0" font-size="12" fill="#5b6573" font-weight="400" text-anchor="middle">Claude wall minutes</text>
+<rect x="70.0" y="845.0" width="1460.0" height="175.0" fill="#ffffff" stroke="#d8dee8" />
+<text x="70.0" y="833.0" font-size="18" fill="#20242a" font-weight="700" text-anchor="start">Longest rollout tails</text>
+<text x="78.0" y="867.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">sympy__sympy-19040 exit=-2 solved=False</text>
+<rect x="490.0" y="856.0" width="960.0" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1456.0" y="866.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">42.9m</text>
+<text x="78.0" y="882.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">django__django-15128 exit=-2 solved=False</text>
+<rect x="490.0" y="871.0" width="955.6" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1451.6" y="881.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">42.7m</text>
+<text x="78.0" y="897.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">django__django-13344 exit=-2 solved=False</text>
+<rect x="490.0" y="886.0" width="736.4" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1232.4" y="896.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">32.9m</text>
+<text x="78.0" y="912.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">matplotlib__matplotlib-24177 exit=-2 solved=False</text>
+<rect x="490.0" y="901.0" width="735.4" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1231.4" y="911.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">32.9m</text>
+<text x="78.0" y="927.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">astropy__astropy-13398 exit=-2 solved=False</text>
+<rect x="490.0" y="916.0" width="729.3" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1225.3" y="926.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">32.6m</text>
+<text x="78.0" y="942.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">astropy__astropy-14598 exit=-2 solved=False</text>
+<rect x="490.0" y="931.0" width="727.4" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1223.4" y="941.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">32.5m</text>
+<text x="78.0" y="957.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">django__django-11885 exit=0 solved=False</text>
+<rect x="490.0" y="946.0" width="713.5" height="9.0" fill="#b42318" stroke="none" />
+<text x="1209.5" y="956.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">31.9m</text>
+<text x="78.0" y="972.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">matplotlib__matplotlib-26291 exit=-2 solved=False</text>
+<rect x="490.0" y="961.0" width="713.2" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1209.2" y="971.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">31.9m</text>
+<text x="78.0" y="987.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">django__django-13128 exit=-2 solved=False</text>
+<rect x="490.0" y="976.0" width="708.2" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1204.2" y="986.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">31.7m</text>
+<text x="78.0" y="1002.0" font-size="11" fill="#344054" font-weight="400" text-anchor="start">django__django-13112 exit=-2 solved=False</text>
+<rect x="490.0" y="991.0" width="708.0" height="9.0" fill="#c2410c" stroke="none" />
+<text x="1204.0" y="1001.0" font-size="11" fill="#5b6573" font-weight="400" text-anchor="start">31.7m</text>
+<text x="70.0" y="1048.0" font-size="13" fill="#344054" font-weight="600" text-anchor="start">claude wall p50/p90/p95/max = 468.3s / 1410.8s / 1815.4s / 1833.8s</text>
+<text x="720.0" y="1048.0" font-size="13" fill="#344054" font-weight="600" text-anchor="start">SGLang queue stayed at 0 in parsed generate events; long final tail was AGS eval timeout accounting.</text>
+</svg>
