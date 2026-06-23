@@ -298,6 +298,9 @@ def log_rollout_data(
                 "sample_indices",
                 "rollout_ids",
                 "rollout_mask_sums",
+                "raw_reward_rollout_ids",
+                "rollout_topm_ids",
+                "rollout_topm_logprobs",
                 "rollout_routed_experts",
                 "max_seq_lens",
                 "global_batch_sizes",
@@ -499,6 +502,10 @@ def log_passrate(rollout_id: int, args: Namespace, rollout_data: RolloutBatch) -
             if key != "raw_reward":
                 continue
 
+            val = _passrate_rewards_by_rollout(
+                raw_rewards=val,
+                rollout_ids=rollout_data.get("raw_reward_rollout_ids") or rollout_data.get("rollout_ids"),
+            )
             log_dict |= compute_pass_rate(
                 flat_rewards=val,
                 group_size=args.n_samples_per_prompt,
@@ -506,6 +513,16 @@ def log_passrate(rollout_id: int, args: Namespace, rollout_data: RolloutBatch) -
             )
 
         gather_log_data("passrate", args, rollout_id, log_dict)
+
+
+def _passrate_rewards_by_rollout(raw_rewards, rollout_ids=None) -> list[float]:
+    if rollout_ids is None or len(raw_rewards) != len(rollout_ids):
+        return list(raw_rewards)
+
+    grouped: dict[int, float] = {}
+    for reward, rollout_id in zip(raw_rewards, rollout_ids, strict=True):
+        grouped[rollout_id] = grouped.get(rollout_id, 0.0) + float(reward)
+    return list(grouped.values())
 
 
 def log_perf_data(rollout_id: int, args: Namespace, extra_metrics: dict | None = None) -> None:

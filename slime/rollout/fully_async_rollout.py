@@ -98,9 +98,9 @@ class AsyncRolloutWorker:
         if self.worker_thread and self.worker_thread.is_alive():
             self.worker_thread.join(timeout=5)
 
-    def get_completed_groups(self) -> list[tuple[int, list[Sample]]]:
+    def get_completed_groups(self, max_groups: int | None = None) -> list[tuple[int, list[Sample]]]:
         completed: list[tuple[int, list[Sample]]] = []
-        while True:
+        while max_groups is None or len(completed) < max_groups:
             try:
                 completed.append(self.output_queue.get_nowait())
             except queue.Empty:
@@ -179,8 +179,11 @@ class AsyncRolloutWorker:
                     type(result).__name__,
                 )
                 return
-            # Aborted group → requeue, don't ship to training.
-            if any(getattr(s, "status", None) == Sample.Status.ABORTED for s in result):
+            # Aborted group → requeue by default for training. Rollout-dump
+            # warmup jobs can opt in to counting failed groups so a batch
+            # boundary never waits for replacement samples.
+            include_aborted_groups = getattr(self.args, "fully_async_include_aborted_groups", False)
+            if not include_aborted_groups and any(getattr(s, "status", None) == Sample.Status.ABORTED for s in result):
                 try:
                     self.data_buffer.add_samples([result])
                 except Exception:  # noqa: BLE001
@@ -211,7 +214,8 @@ async def _generate_rollout_async(args, rollout_id: int, data_buffer) -> list[li
     while len(collected) < target:
         # Pull whatever's done.
         drained = 0
-        for gid, group in worker.get_completed_groups():
+        remaining = target - len(collected)
+        for gid, group in worker.get_completed_groups(max_groups=remaining):
             collected[gid] = group
             drained += 1
 
@@ -230,15 +234,22 @@ async def _generate_rollout_async(args, rollout_id: int, data_buffer) -> list[li
             )
             last_log = now
 
-    # Order by sample.index for determinism (slime convention).
+    # Order by sample.index for determinism (slime convention). Fan-out custom
+    # generate paths return nested groups, so walk through lists until a Sample
+    # with an explicit index is found.
     def _key(group: list[Sample]) -> int:
-        for s in group:
+        stack = list(group)
+        while stack:
+            s = stack.pop(0)
+            if isinstance(s, list):
+                stack[:0] = s
+                continue
             idx = getattr(s, "index", None)
             if idx is not None:
                 return int(idx)
         return 0
 
-    out = sorted(collected.values(), key=_key)[:target]
+    out = sorted(collected.values(), key=_key)
     logger.info(
         "fully-async rollout %d: done in %.1fs, queue_left=%d",
         rollout_id,

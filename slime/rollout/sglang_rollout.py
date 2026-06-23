@@ -2,6 +2,7 @@ import asyncio
 import copy
 import inspect
 import logging
+import os
 import uuid
 from argparse import Namespace
 from collections.abc import Callable
@@ -37,6 +38,44 @@ __all__ = ["generate_rollout", "get_model_url"]
 logger = logging.getLogger(__name__)
 
 _PROCESSOR_PROMPT_KEYS = {"input_ids", "attention_mask"}
+_CODING_AGENT_GENERATE_PATH = "examples.coding_agent_rl.generate.generate"
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_output_top_logprobs(output_top_logprobs: list[Any]) -> tuple[list[list[int]], list[list[float]]]:
+    topm_ids: list[list[int]] = []
+    topm_logprobs: list[list[float]] = []
+
+    for pos, entries in enumerate(output_top_logprobs):
+        if entries is None:
+            raise ValueError(f"output_top_logprobs position {pos} is missing")
+
+        pos_ids: list[int] = []
+        pos_logprobs: list[float] = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                logprob = entry.get("logprob")
+                token_id = entry.get("token_id", entry.get("id"))
+            else:
+                logprob = entry[0]
+                token_id = entry[1]
+            if logprob is None or token_id is None:
+                raise ValueError(f"output_top_logprobs position {pos} has invalid entry: {entry!r}")
+            pos_ids.append(int(token_id))
+            pos_logprobs.append(float(logprob))
+
+        topm_ids.append(pos_ids)
+        topm_logprobs.append(pos_logprobs)
+
+    return topm_ids, topm_logprobs
+
+
+def _custom_generate_uses_internal_pool(args: Namespace, sample: Sample) -> bool:
+    custom_func_path = getattr(sample, "generate_function_path", None) or args.custom_generate_function_path
+    return _env_flag("SLIME_AGENT_DOUBLE_POOL") and custom_func_path == _CODING_AGENT_GENERATE_PATH
 
 
 def _prepare_prompt_ids(sample: Sample, tokenizer, processor: Any) -> list[int]:
@@ -131,7 +170,7 @@ class GenerateState(metaclass=SingletonMeta):
         self.pendings = set()
         self.aborted = False
 
-    def submit_generate_tasks(self, samples: list[list[Sample]]) -> None:
+    def submit_generate_tasks(self, samples: list[list[Sample]], rollout_context_id: int | None = None) -> None:
         for group in samples:
             self.pendings.add(
                 asyncio.create_task(
@@ -141,6 +180,7 @@ class GenerateState(metaclass=SingletonMeta):
                         group,
                         sampling_params=self.sampling_params.copy(),
                         evaluation=False,
+                        rollout_context_id=rollout_context_id,
                     )
                 )
             )
@@ -173,6 +213,10 @@ async def generate(args: Namespace, sample: Sample, sampling_params: dict[str, A
         "sampling_params": sampling_params,
         "return_logprob": True,
     }
+    rollout_top_logprobs_num = getattr(args, "rollout_top_logprobs_num", 0)
+    if rollout_top_logprobs_num > 0:
+        payload["top_logprobs_num"] = rollout_top_logprobs_num
+        payload["return_text_in_logprobs"] = False
 
     if args.use_rollout_routing_replay:
         payload["return_routed_experts"] = True
@@ -219,6 +263,23 @@ async def generate(args: Namespace, sample: Sample, sampling_params: dict[str, A
         sample.rollout_log_probs = []
     sample.rollout_log_probs += new_response_log_probs
 
+    if rollout_top_logprobs_num > 0:
+        output_top_logprobs = output["meta_info"].get("output_top_logprobs")
+        if output_top_logprobs is None:
+            raise ValueError("SGLang response is missing meta_info['output_top_logprobs']")
+        topm_ids, topm_logprobs = _parse_output_top_logprobs(output_top_logprobs)
+        if len(topm_ids) != len(new_response_tokens):
+            raise ValueError(
+                "output_top_logprobs length "
+                f"{len(topm_ids)} != generated response token length {len(new_response_tokens)}"
+            )
+        if sample.rollout_topm_ids is None:
+            sample.rollout_topm_ids = []
+        if sample.rollout_topm_logprobs is None:
+            sample.rollout_topm_logprobs = []
+        sample.rollout_topm_ids += topm_ids
+        sample.rollout_topm_logprobs += topm_logprobs
+
     if "routed_experts" in output["meta_info"]:
         sample.rollout_routed_experts = np.frombuffer(
             pybase64.b64decode(output["meta_info"]["routed_experts"].encode("ascii")),
@@ -240,6 +301,7 @@ async def generate_and_rm(
     sample: Sample | list[Sample],
     sampling_params: dict[str, Any],
     evaluation: bool = False,
+    rollout_context_id: int | None = None,
 ) -> Sample | list[Sample]:
     # mask previous off-policy generation for partial rollout
     if args.partial_rollout and args.mask_offpolicy_in_partial_rollout and sample.response_length > 0:
@@ -254,25 +316,35 @@ async def generate_and_rm(
 
     state = GenerateState(args)
 
-    # generate
-    async with state.semaphore:
+    async def _run_generation(current_sample: Sample) -> Sample | list[Sample]:
         if state.aborted:
-            sample.status = Sample.Status.ABORTED
-            return sample
+            current_sample.status = Sample.Status.ABORTED
+            return current_sample
 
         with state.dp_rank_context() as _:
             # Check sample.generate_function_path for per-sample custom_generate_function_path (e.g., from eval dataset config)
-            custom_func_path = getattr(sample, "generate_function_path", None) or args.custom_generate_function_path
+            custom_func_path = getattr(current_sample, "generate_function_path", None) or args.custom_generate_function_path
 
             if custom_func_path is not None:
                 custom_generate_func = load_function(custom_func_path)
                 # if signature has evaluation, pass evaluation
-                if "evaluation" in inspect.signature(custom_generate_func).parameters:
-                    sample = await custom_generate_func(args, sample, sampling_params, evaluation=evaluation)
-                else:
-                    sample = await custom_generate_func(args, sample, sampling_params)
-            else:
-                sample = await generate(args, sample, sampling_params)
+                params = inspect.signature(custom_generate_func).parameters
+                kwargs = {}
+                if "evaluation" in params:
+                    kwargs["evaluation"] = evaluation
+                if "rollout_context_id" in params:
+                    kwargs["rollout_context_id"] = rollout_context_id
+                return await custom_generate_func(args, current_sample, sampling_params, **kwargs)
+            return await generate(args, current_sample, sampling_params)
+
+    # Coding-agent rollouts can optionally split the agent and eval sandbox
+    # pools internally. In that mode the outer SGLang semaphore must not cover
+    # the clean eval phase, otherwise eval still occupies rollout capacity.
+    if _custom_generate_uses_internal_pool(args, sample):
+        sample = await _run_generation(sample)
+    else:
+        async with state.semaphore:
+            sample = await _run_generation(sample)
 
     # for the rm that need the whole group, we will not do the rm here
     if args.group_rm:
@@ -320,9 +392,16 @@ async def _generate_and_rm_with_timeout(
     sample: Sample,
     sampling_params: dict[str, Any],
     evaluation: bool = False,
+    rollout_context_id: int | None = None,
 ) -> Sample | list[Sample]:
     timeout_sec = float(getattr(args, "rollout_task_timeout_sec", 0) or 0)
-    coro = generate_and_rm(args, sample, sampling_params, evaluation=evaluation)
+    coro = generate_and_rm(
+        args,
+        sample,
+        sampling_params,
+        evaluation=evaluation,
+        rollout_context_id=rollout_context_id,
+    )
     if timeout_sec <= 0:
         return await coro
 
@@ -344,7 +423,11 @@ async def _generate_and_rm_with_timeout(
     attrs_getter=lambda args, group, sampling_params, evaluation=False: {"group_size": len(group)},
 )
 async def generate_and_rm_group(
-    args: Namespace, group: list[Sample], sampling_params: dict[str, Any], evaluation: bool = False
+    args: Namespace,
+    group: list[Sample],
+    sampling_params: dict[str, Any],
+    evaluation: bool = False,
+    rollout_context_id: int | None = None,
 ) -> list[Sample] | list[list[Sample]]:
     # ``generate_and_rm`` may return either a ``Sample`` or a ``list[Sample]``
     # depending on whether the ``--custom-generate-function-path`` callable
@@ -371,7 +454,13 @@ async def generate_and_rm_group(
             current_sampling_params["sampling_seed"] = seed
         tasks.append(
             asyncio.create_task(
-                _generate_and_rm_with_timeout(args, sample, current_sampling_params, evaluation=evaluation)
+                _generate_and_rm_with_timeout(
+                    args,
+                    sample,
+                    current_sampling_params,
+                    evaluation=evaluation,
+                    rollout_context_id=rollout_context_id,
+                )
             )
         )
 
@@ -470,7 +559,7 @@ async def generate_rollout_async(
         while state.remaining_batch_size < target_data_size:
             # get samples from the buffer and submit the generation requests.
             samples = data_source(args.over_sampling_batch_size)
-            state.submit_generate_tasks(samples)
+            state.submit_generate_tasks(samples, rollout_context_id=rollout_id)
 
         # wait for the generation to finish
         done, state.pendings = await asyncio.wait(state.pendings, return_when=asyncio.FIRST_COMPLETED)
@@ -610,6 +699,7 @@ async def eval_rollout_single_dataset(
                         sample,
                         sampling_params=sampling_params,
                         evaluation=True,
+                        rollout_context_id=rollout_id,
                     )
                 )
             )

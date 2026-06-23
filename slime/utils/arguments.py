@@ -325,6 +325,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--fully-async-include-aborted-groups",
+                action="store_true",
+                default=False,
+                help=(
+                    "For slime.rollout.fully_async_rollout, count groups containing ABORTED samples as completed "
+                    "instead of requeueing them. Useful for rollout dump collection where failed samples should not "
+                    "block batch boundaries."
+                ),
+            )
+            parser.add_argument(
                 "--rollout-temperature",
                 type=float,
                 default=1.0,
@@ -335,6 +345,15 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
             )
             parser.add_argument(
                 "--rollout-top-k", type=int, default=-1, help="the top-k for the inference engine during rollout."
+            )
+            parser.add_argument(
+                "--rollout-top-logprobs-num",
+                type=int,
+                default=0,
+                help=(
+                    "If > 0, request and store this many top token logprobs for each generated response position. "
+                    "Stored as Sample.rollout_topm_ids and Sample.rollout_topm_logprobs."
+                ),
             )
             parser.add_argument(
                 "--rollout-max-context-len",

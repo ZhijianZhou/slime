@@ -90,6 +90,8 @@ def pad_train_data_to_global_batch(data: dict, *, global_batch_size: int) -> int
 
         _append_if_present(data, "round_number", -1)
         _append_if_present(data, "rollout_log_probs", [0.0])
+        _append_if_present(data, "rollout_topm_ids", [[0]])
+        _append_if_present(data, "rollout_topm_logprobs", [[0.0]])
         _append_if_present(data, "rollout_routed_experts", None)
         _append_if_present(data, "prompt", "")
         _append_if_present(data, "teacher_log_probs", None)

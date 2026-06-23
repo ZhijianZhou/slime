@@ -173,6 +173,42 @@ def test_custom_generate_function_path_supports_user_override(patch_generate_sta
     assert_sample_contract(result)
 
 
+def test_generate_and_rm_passes_rollout_context_to_custom_generate(patch_generate_state, monkeypatch):
+    sglang_rollout = patch_generate_state
+
+    async def custom_generate_with_context(
+        args,
+        sample: Sample,
+        sampling_params: dict,
+        evaluation: bool = False,
+        rollout_context_id: int | None = None,
+    ):
+        sample.tokens = [41, 42]
+        sample.response = "context-generated"
+        sample.response_length = len(sample.tokens)
+        sample.reward = 0.5
+        sample.status = Sample.Status.COMPLETED
+        sample.metadata["evaluation"] = evaluation
+        sample.metadata["rollout_context_id"] = rollout_context_id
+        return sample
+
+    monkeypatch.setattr(sglang_rollout, "load_function", lambda _path: custom_generate_with_context)
+
+    result = asyncio.run(
+        generate_and_rm(
+            make_args(custom_generate_function_path="plugin_contracts.fake_generate_with_context"),
+            Sample(index=0, prompt="prompt"),
+            sampling_params={"temperature": 0.3},
+            evaluation=True,
+            rollout_context_id=11,
+        )
+    )
+
+    assert_sample_contract(result)
+    assert result.metadata["evaluation"] is True
+    assert result.metadata["rollout_context_id"] == 11
+
+
 def test_generate_and_rm_group_rm_accepts_list_result_from_custom_generate(patch_generate_state, monkeypatch):
     sglang_rollout = patch_generate_state
 

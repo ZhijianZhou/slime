@@ -28,6 +28,7 @@ from slime.utils.misc import Box, group_by, load_function
 from slime.utils.types import Sample
 
 from ..utils.metric_utils import has_repetition
+from .eval_metrics import collapse_eval_rewards_by_rollout, collapse_samples_by_rollout
 from .rollout_validation import validate_server_group_gpu_indices
 from .utils import NOSET_VISIBLE_DEVICES_ENV_VARS_LIST, Lock
 
@@ -743,6 +744,11 @@ class RolloutManager:
         if samples[0].rollout_log_probs is not None:
             train_data["rollout_log_probs"] = [sample.rollout_log_probs for sample in samples]
 
+        if samples[0].rollout_topm_ids is not None:
+            train_data["rollout_topm_ids"] = [sample.rollout_topm_ids for sample in samples]
+        if samples[0].rollout_topm_logprobs is not None:
+            train_data["rollout_topm_logprobs"] = [sample.rollout_topm_logprobs for sample in samples]
+
         if samples[0].rollout_routed_experts is not None:
             train_data["rollout_routed_experts"] = [sample.rollout_routed_experts for sample in samples]
 
@@ -801,6 +807,8 @@ class RolloutManager:
                 "rollout_ids",
                 "rollout_mask_sums",
                 "rollout_log_probs",
+                "rollout_topm_ids",
+                "rollout_topm_logprobs",
                 "rollout_routed_experts",
                 "prompt",
                 "teacher_log_probs",
@@ -813,6 +821,8 @@ class RolloutManager:
                 if key not in data:
                     continue
                 rollout_data[key] = data[key]
+            if "raw_reward" in data:
+                rollout_data["raw_reward_rollout_ids"] = data["rollout_ids"]
             rollout_data["global_batch_sizes"] = global_batch_sizes
             rollout_data["num_microbatches"] = num_microbatches
             rollout_data["micro_batch_indices"] = micro_batch_indices[r]
@@ -1191,11 +1201,18 @@ def _log_eval_rollout_data(rollout_id, args, data, extra_metrics: dict[str, Any]
     log_dict = extra_metrics or {}
     for key in data.keys():
         rewards = data[key]["rewards"]
+        samples = data[key].get("samples")
+        if samples is not None:
+            rewards, samples = collapse_eval_rewards_by_rollout(args, samples)
         log_dict[f"eval/{key}"] = sum(rewards) / len(rewards)
-        if (samples := data[key].get("samples")) is not None:
+        if samples is not None:
             log_dict |= dict_add_prefix(compute_metrics_from_samples(args, samples), f"eval/{key}/")
         if "truncated" in data[key]:
-            truncated = data[key]["truncated"]
+            truncated = (
+                [int(sample.status == Sample.Status.TRUNCATED) for sample in samples]
+                if samples is not None
+                else data[key]["truncated"]
+            )
             log_dict[f"eval/{key}-truncated_ratio"] = sum(truncated) / len(truncated)
         if args.log_passrate:
             log_dict |= dict_add_prefix(
@@ -1225,7 +1242,8 @@ def _log_rollout_data(rollout_id, args, samples, rollout_extra_metrics, rollout_
         return
 
     log_dict = {**(rollout_extra_metrics or {})}
-    log_dict |= dict_add_prefix(compute_metrics_from_samples(args, samples), "rollout/")
+    metric_samples = collapse_samples_by_rollout(args, samples)
+    log_dict |= dict_add_prefix(compute_metrics_from_samples(args, metric_samples), "rollout/")
     log_dict |= dict_add_prefix(compute_perf_metrics_from_samples(args, samples, rollout_time), "perf/")
     logger.info(f"perf {rollout_id}: {log_dict}")
     step = compute_rollout_step(args, rollout_id)
@@ -1242,6 +1260,9 @@ def compute_metrics_from_samples(args, samples):
     log_dict |= _compute_spec_metrics(args, samples)
     log_dict |= _compute_prefix_cache_metrics(args, samples)
     log_dict |= _compute_reward_cat_metrics(args, samples)
+    log_dict |= _compute_reward_by_data_source_metrics(args, samples)
+    log_dict |= _compute_testexec_reward_metrics(samples)
+    log_dict |= _compute_segment_count_metrics(samples)
     log_dict["repetition_frac"] = np.mean([int(has_repetition(s.response)) for s in samples]).item()
     log_dict["truncated_ratio"] = np.mean([int(s.status == Sample.Status.TRUNCATED) for s in samples]).item()
     return log_dict
@@ -1326,3 +1347,137 @@ def _compute_reward_cat_metrics(args, all_samples: list[Sample]):
     samples_of_reward_cat = group_by(all_samples, lambda s: s.reward[reward_cat_key])
 
     return {f"error_cat/{reward_cat}": len(s) / len(all_samples) for reward_cat, s in samples_of_reward_cat.items()}
+
+
+def _sample_data_source(sample: Sample) -> str:
+    metadata = sample.metadata if isinstance(sample.metadata, dict) else {}
+    cc_source = metadata.get("cc_source") if isinstance(metadata.get("cc_source"), dict) else {}
+    data_source = metadata.get("data_source") or cc_source.get("data_source") or "unknown"
+    data_source = str(data_source).strip()
+    return data_source or "unknown"
+
+
+def _metric_key_fragment(value: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
+
+
+def _compute_reward_by_data_source_metrics(args, all_samples: list[Sample]):
+    metrics = {}
+    for data_source, samples in sorted(group_by(all_samples, _sample_data_source).items()):
+        key = _metric_key_fragment(data_source)
+        metrics[f"data_source_count/{key}"] = len(samples)
+
+        rewards = []
+        for sample in samples:
+            try:
+                rewards.append(float(sample.get_reward_value(args)))
+            except (TypeError, ValueError, KeyError):
+                continue
+        if rewards:
+            metrics[f"reward_by_data_source/{key}"] = float(np.mean(rewards))
+    return metrics
+
+
+def _finite_metric_value(value) -> float | None:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(value):
+        return None
+    return value
+
+
+def _compute_testexec_reward_metrics(all_samples: list[Sample]):
+    rewards = []
+    resolved_rewards = []
+    f2p_rewards = []
+    p2p_rewards = []
+    f2p_ratios = []
+    p2p_ratios = []
+    resolved_by_data_source = {}
+    parser_counts = {}
+    parser_error_counts = {}
+
+    for sample in all_samples:
+        metadata = sample.metadata if isinstance(sample.metadata, dict) else {}
+        grade = metadata.get("swebench_grade")
+        if not isinstance(grade, dict):
+            continue
+
+        parser = grade.get("parser")
+        if isinstance(parser, str) and parser:
+            parser_counts[parser] = parser_counts.get(parser, 0) + 1
+        parser_error = grade.get("parser_error")
+        if isinstance(parser_error, dict):
+            error_type = parser_error.get("type")
+            if isinstance(error_type, str) and error_type:
+                parser_error_counts[error_type] = parser_error_counts.get(error_type, 0) + 1
+
+        reward = _finite_metric_value(grade.get("reward"))
+        if reward is not None:
+            rewards.append(reward)
+        resolved = float(bool(grade.get("resolved")))
+        resolved_rewards.append(resolved)
+        resolved_by_data_source.setdefault(_sample_data_source(sample), []).append(resolved)
+
+        shaped_reward = grade.get("shaped_reward")
+        if not isinstance(shaped_reward, dict):
+            shaped_reward = {}
+        f2p_ratio = _finite_metric_value(shaped_reward.get("f2p_ratio"))
+        p2p_ratio = _finite_metric_value(shaped_reward.get("p2p_ratio"))
+        w_f2p = _finite_metric_value(shaped_reward.get("w_f2p"))
+        w_p2p = _finite_metric_value(shaped_reward.get("w_p2p"))
+
+        if f2p_ratio is not None:
+            f2p_ratios.append(f2p_ratio)
+            if w_f2p is not None:
+                f2p_rewards.append(w_f2p * f2p_ratio)
+        if p2p_ratio is not None:
+            p2p_ratios.append(p2p_ratio)
+            if w_p2p is not None:
+                p2p_rewards.append(w_p2p * p2p_ratio)
+
+    metrics = {}
+    if rewards:
+        metrics["testexec_reward_mean"] = float(np.mean(rewards))
+    if resolved_rewards:
+        metrics["testexec_resolved_reward_mean"] = float(np.mean(resolved_rewards))
+    if f2p_rewards:
+        metrics["testexec_f2p_reward_mean"] = float(np.mean(f2p_rewards))
+    if p2p_rewards:
+        metrics["testexec_p2p_reward_mean"] = float(np.mean(p2p_rewards))
+    if f2p_ratios:
+        metrics["testexec_f2p_ratio_mean"] = float(np.mean(f2p_ratios))
+    if p2p_ratios:
+        metrics["testexec_p2p_ratio_mean"] = float(np.mean(p2p_ratios))
+    for data_source, resolved_values in sorted(resolved_by_data_source.items()):
+        key = _metric_key_fragment(data_source)
+        metrics[f"testexec_resolved_by_data_source/{key}"] = float(np.mean(resolved_values))
+    for parser, count in sorted(parser_counts.items()):
+        key = _metric_key_fragment(parser)
+        metrics[f"testexec_parser_count/{key}"] = count
+    for error_type, count in sorted(parser_error_counts.items()):
+        key = _metric_key_fragment(error_type)
+        metrics[f"testexec_parser_error_count/{key}"] = count
+    return metrics
+
+
+def _compute_segment_count_metrics(all_samples: list[Sample]):
+    segment_counts = []
+    for sample in all_samples:
+        metadata = sample.metadata if isinstance(sample.metadata, dict) else {}
+        segment_count = _finite_metric_value(metadata.get("rollout_segment_count"))
+        if segment_count is not None and segment_count > 0:
+            segment_counts.append(int(segment_count))
+
+    if not segment_counts:
+        return {}
+
+    metrics = {
+        "segment_count/mean": float(np.mean(segment_counts)),
+        "segment_count/distinct": len(set(segment_counts)),
+    }
+    for segment_count, samples in sorted(group_by(segment_counts).items()):
+        metrics[f"segment_count/count_{segment_count}"] = len(samples)
+    return metrics
