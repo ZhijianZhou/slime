@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +26,17 @@ TOKENIZER_KEY = web.AppKey("tokenizer", object)
 SGLANG_URL_KEY = web.AppKey("sglang_url", object)
 TOOL_PARSER_KEY = web.AppKey("tool_parser", object)
 REASONING_PARSER_KEY = web.AppKey("reasoning_parser", object)
+
+
+def _meta_int(meta: dict[str, Any], key: str) -> int | None:
+    value = meta.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 @dataclasses.dataclass
@@ -221,6 +233,7 @@ async def call_sglang_generate(
     rid = uuid.uuid4().hex
     headers = {"X-SMG-Routing-Key": session_id} if session_id and session_id != "default" else None
     timeout = aiohttp.ClientTimeout(total=None, sock_read=900)
+    started = time.monotonic()
     timeline.record(
         session_id,
         "sglang_generate_start",
@@ -267,7 +280,13 @@ async def call_sglang_generate(
         session_id,
         "sglang_generate_end",
         request_id=rid,
+        input_tokens=len(prompt_ids),
         output_tokens=len(output_ids),
+        cached_tokens=_meta_int(meta, "cached_tokens"),
+        prompt_tokens=_meta_int(meta, "prompt_tokens"),
+        completion_tokens=_meta_int(meta, "completion_tokens"),
+        total_tokens=_meta_int(meta, "total_tokens"),
+        wall_sec=time.monotonic() - started,
         finish_reason=finish,
     )
 

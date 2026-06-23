@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import secrets
+import time
 from typing import Any
 
 from aiohttp import web
@@ -73,6 +74,9 @@ class AnthropicAdapter(BaseAdapter):
         )
         self.app.router.add_post("/v1/messages", _handle_request)
         self.app.router.add_post("/v1/messages/count_tokens", _count_tokens)
+        self.app.router.add_post("/v1/traces", _otlp_sink)
+        self.app.router.add_post("/v1/metrics", _otlp_sink)
+        self.app.router.add_post("/v1/logs", _otlp_sink)
         self.app.router.add_get("/health", _ok)
         self.app.router.add_get("/healthz", _ok)
         self.app.router.add_get("/v1/models", _ok)
@@ -512,14 +516,32 @@ def _maybe_log_debug_request(body: dict, request: web.Request, sid: str) -> None
 
 
 async def _handle_request(request: web.Request) -> web.StreamResponse:
-    body = await request.json()
+    request_started = time.monotonic()
     sid = _request_session_id(request)
+    timeline.record(
+        sid,
+        "adapter_http_arrive",
+        adapter="anthropic",
+        path=request.path,
+        content_length=request.content_length,
+    )
+    body = await request.json()
+    body_json_sec = time.monotonic() - request_started
+    stream = bool(body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", ""))
+    timeline.record(
+        sid,
+        "adapter_body_json_parsed",
+        adapter="anthropic",
+        path=request.path,
+        body_json_sec=body_json_sec,
+        stream=stream,
+    )
     timeline.record(
         sid,
         "adapter_request_start",
         adapter="anthropic",
         path=request.path,
-        stream=bool(body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", "")),
+        stream=stream,
     )
     _maybe_log_debug_request(body, request, sid)
     adapter = request.app[ADAPTER_KEY]
@@ -535,7 +557,26 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
     try:
         async with s.lock:  # same sid -> serialized
             target, is_sub, kind = _select_chain(s, body)
+            prompt_build_started = time.monotonic()
+            timeline.record(
+                sid,
+                "adapter_prompt_build_start",
+                adapter="anthropic",
+                path=request.path,
+                chain_kind=kind,
+                is_sub=is_sub,
+            )
             ideal_ids = _build_prompt(target, body, kind, app[TOKENIZER_KEY])
+            timeline.record(
+                sid,
+                "adapter_prompt_build_end",
+                adapter="anthropic",
+                path=request.path,
+                chain_kind=kind,
+                is_sub=is_sub,
+                input_tokens=len(ideal_ids),
+                prompt_build_sec=time.monotonic() - prompt_build_started,
+            )
             turn = await _generate(ideal_ids, s, body, app, session_id=sid)
             blocks, stop, did = _build_reply(target, turn.output_ids, turn.finish_reason, app)
             target.turns.append(turn)
@@ -543,7 +584,17 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
                 _start_sub_chain(s, did)
             in_tok, out_tok = len(ideal_ids), len(turn.output_ids)
         if body.get("stream") is True or "text/event-stream" in request.headers.get("Accept", ""):
-            return await _stream_response(request, blocks, stop, in_tok, out_tok)
+            return await _stream_response(request, blocks, stop, in_tok, out_tok, sid=sid, request_started=request_started)
+        timeline.record(
+            sid,
+            "adapter_response_ready",
+            adapter="anthropic",
+            path=request.path,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            wall_sec=time.monotonic() - request_started,
+            stream=False,
+        )
         return web.json_response(_message_response(body, blocks, stop, in_tok, out_tok))
     except Exception as e:
         error_type = type(e).__name__
@@ -556,6 +607,7 @@ async def _handle_request(request: web.Request) -> web.StreamResponse:
             path=request.path,
             input_tokens=in_tok,
             output_tokens=out_tok,
+            wall_sec=time.monotonic() - request_started,
             error_type=error_type,
         )
         adapter.inflight.get(sid, set()).discard(task)
@@ -574,7 +626,7 @@ def _message_response(body: dict, blocks: list[dict], stop_reason: str, in_tok: 
     }
 
 
-async def _stream_response(request, blocks, stop_reason, in_tok, out_tok) -> web.StreamResponse:
+async def _stream_response(request, blocks, stop_reason, in_tok, out_tok, *, sid: str, request_started: float) -> web.StreamResponse:
     """Stream blocks back to claude-code as an Anthropic Messages SSE
     response: message_start, (content_block_start, content_block_delta,
     content_block_stop)*N, message_delta, message_stop."""
@@ -603,6 +655,15 @@ async def _stream_response(request, blocks, stop_reason, in_tok, out_tok) -> web
         },
     }
     await out.write(f"event: message_start\ndata: {json.dumps(ms_data, ensure_ascii=False)}\n\n".encode())
+    timeline.record(
+        sid,
+        "adapter_stream_first_write",
+        adapter="anthropic",
+        path=request.path,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        first_write_sec=time.monotonic() - request_started,
+    )
 
     for idx, block in enumerate(blocks):
         bt = block["type"]
@@ -637,6 +698,15 @@ async def _stream_response(request, blocks, stop_reason, in_tok, out_tok) -> web
 
     mst_data = {"type": "message_stop"}
     await out.write(f"event: message_stop\ndata: {json.dumps(mst_data, ensure_ascii=False)}\n\n".encode())
+    timeline.record(
+        sid,
+        "adapter_stream_end",
+        adapter="anthropic",
+        path=request.path,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        wall_sec=time.monotonic() - request_started,
+    )
 
     return out
 
@@ -646,6 +716,28 @@ async def _stream_response(request, blocks, stop_reason, in_tok, out_tok) -> web
 # healthz/v1/models are startup readiness checks.
 async def _count_tokens(request: web.Request) -> web.Response:
     return web.json_response({"input_tokens": 0})
+
+
+async def _otlp_sink(request: web.Request) -> web.Response:
+    body = await request.read()
+    sink_dir = os.environ.get("SLIME_OTLP_SINK_DIR", "").strip()
+    if sink_dir:
+        try:
+            os.makedirs(sink_dir, exist_ok=True)
+            safe_path = request.path.strip("/").replace("/", "_") or "otlp"
+            suffix = "json" if "json" in request.headers.get("Content-Type", "") else "pb"
+            filename = f"{time.time_ns()}_{safe_path}_{secrets.token_hex(4)}.{suffix}"
+            with open(os.path.join(sink_dir, filename), "wb") as f:
+                f.write(body)
+        except Exception:
+            logger.exception("[anthropic_adapter] failed to persist otlp payload")
+    logger.info(
+        "[anthropic_adapter] otlp_sink path=%s bytes=%d content_type=%s",
+        request.path,
+        len(body),
+        request.headers.get("Content-Type", ""),
+    )
+    return web.Response(status=200)
 
 
 async def _ok(request: web.Request) -> web.Response:

@@ -625,16 +625,25 @@ def test_anthropic_messages_records_adapter_and_sglang_timeline(tmp_path, monkey
     events = [json.loads(line) for line in path.read_text().splitlines()]
     event_names = [event["event"] for event in events]
     assert event_names == [
+        "adapter_http_arrive",
+        "adapter_body_json_parsed",
         "adapter_request_start",
+        "adapter_prompt_build_start",
+        "adapter_prompt_build_end",
         "sglang_generate_start",
         "sglang_generate_end",
+        "adapter_response_ready",
         "adapter_request_end",
     ]
     assert events[0]["path"] == "/v1/messages"
-    assert events[1]["input_tokens"] == 2
-    assert events[2]["output_tokens"] == 1
-    assert events[3]["input_tokens"] == 2
-    assert events[3]["output_tokens"] == 1
+    assert events[1]["body_json_sec"] >= 0
+    assert events[4]["input_tokens"] == 2
+    assert events[5]["input_tokens"] == 2
+    assert events[6]["output_tokens"] == 1
+    assert events[7]["input_tokens"] == 2
+    assert events[7]["output_tokens"] == 1
+    assert events[8]["input_tokens"] == 2
+    assert events[8]["output_tokens"] == 1
 
 
 @pytest.mark.unit
