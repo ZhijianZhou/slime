@@ -194,6 +194,9 @@ if [[ -n "${EVAL_PROMPT_DATA:-}" ]]; then
       --n-samples-per-eval-prompt "${N_SAMPLES_PER_EVAL_PROMPT:-1}"
       --eval-max-response-len "${EVAL_MAX_RESPONSE_LEN:-${MAX_GEN_LEN}}"
    )
+   if [[ "${SKIP_EVAL_BEFORE_TRAIN:-0}" == "1" ]]; then
+      EVAL_ARGS+=(--skip-eval-before-train)
+   fi
 fi
 
 PERF_ARGS=(
@@ -213,6 +216,7 @@ PERF_ARGS=(
 
 ALGO_ARGS=(
    --advantage-estimator gspo
+   --custom-reward-post-process-path examples.coding_agent_rl.reward_post_process.normalize_fanned_agent_rewards
    --kl-loss-coef 0.00
    --kl-loss-type low_var_kl
    --kl-coef 0.00
@@ -500,6 +504,7 @@ if [[ -n "${EVAL_PROMPT_DATA:-}" ]]; then
   echo "EVAL_PROMPT_DATA=${EVAL_PROMPT_DATA}"
   echo "EVAL_PROMPT_NAME=${EVAL_PROMPT_NAME:-swebench_verified}"
   echo "EVAL_INTERVAL=${EVAL_INTERVAL:-${SAVE_INTERVAL}}"
+  echo "SKIP_EVAL_BEFORE_TRAIN=${SKIP_EVAL_BEFORE_TRAIN:-0}"
   echo "N_SAMPLES_PER_EVAL_PROMPT=${N_SAMPLES_PER_EVAL_PROMPT:-1}"
   echo "EVAL_MAX_RESPONSE_LEN=${EVAL_MAX_RESPONSE_LEN:-${MAX_GEN_LEN}}"
 else
