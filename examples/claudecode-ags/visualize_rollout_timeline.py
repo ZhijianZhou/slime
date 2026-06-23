@@ -72,6 +72,10 @@ ERROR_EVENTS = {
     "ags_exec_error",
 }
 
+AGS_EXEC_POLL_PREFIXES = (
+    "test -f /testbed/.cagent_done && cat /testbed/.cagent_done",
+)
+
 
 @dataclass
 class TimelineReport:
@@ -560,21 +564,46 @@ def _extract_session_timeline(
     for event in events:
         name = str(event.get("event"))
         if name in START_TO_KIND:
-            active[START_TO_KIND[name]].append(event)
+            active[_start_kind(name, event)].append(event)
         if name in END_TO_KIND:
-            kind = END_TO_KIND[name]
+            kind = _end_kind(name, event, active)
+            if kind == "ags_exec_poll":
+                if active[kind]:
+                    active[kind].pop()
+                continue
             start_event = active[kind].pop() if active[kind] else event
             spans.append(_make_span(session, kind, start_event, event))
-        if name in ERROR_EVENTS:
+        if name in ERROR_EVENTS and not (name == "ags_exec_error" and _is_ags_exec_poll(event)):
             markers.append(_make_marker(session, event))
 
     for kind, starts in active.items():
+        if kind == "ags_exec_poll":
+            continue
         for start_event in starts:
             span = _make_span(session, kind, start_event, events[-1])
             span["incomplete"] = True
             spans.append(span)
 
     return spans, markers
+
+
+def _is_ags_exec_poll(event: dict[str, Any]) -> bool:
+    preview = str(event.get("cmd_preview") or "").strip()
+    return any(preview.startswith(prefix) for prefix in AGS_EXEC_POLL_PREFIXES)
+
+
+def _start_kind(event_name: str, event: dict[str, Any]) -> str:
+    kind = START_TO_KIND[event_name]
+    if kind == "ags_exec" and _is_ags_exec_poll(event):
+        return "ags_exec_poll"
+    return kind
+
+
+def _end_kind(event_name: str, event: dict[str, Any], active: dict[str, list[dict[str, Any]]]) -> str:
+    kind = END_TO_KIND[event_name]
+    if kind == "ags_exec" and (_is_ags_exec_poll(event) or active.get("ags_exec_poll")):
+        return "ags_exec_poll"
+    return kind
 
 
 def _make_span(
