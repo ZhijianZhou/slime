@@ -15,6 +15,7 @@ from examples.critic.rb_sglang_cache_baseline import (
     compare_scored_rows,
     compute_rb_values,
     compare_or_skip_rows,
+    build_grouped_requests_for_mode,
     score_requests,
     split_requests_by_endpoint,
 )
@@ -262,6 +263,57 @@ def test_split_requests_by_endpoint_round_robins_requests():
         ("http://a", [{"key": 0}, {"key": 2}, {"key": 4}]),
         ("http://b", [{"key": 1}, {"key": 3}]),
     ]
+
+
+def test_split_requests_by_endpoint_can_keep_samples_affine_and_ordered():
+    requests_payload = [
+        {"key": (0, 0)},
+        {"key": (0, 1)},
+        {"key": (1, 0)},
+        {"key": (1, 1)},
+        {"key": (2, 0)},
+    ]
+
+    partitions = split_requests_by_endpoint(
+        requests_payload,
+        ["http://a", "http://b"],
+        strategy="sample_affinity",
+    )
+
+    assert partitions == [
+        ("http://a", [{"key": (0, 0)}, {"key": (0, 1)}, {"key": (2, 0)}]),
+        ("http://b", [{"key": (1, 0)}, {"key": (1, 1)}]),
+    ]
+
+
+def test_build_grouped_requests_for_mode_keeps_benchmark_descriptors():
+    samples = [
+        {
+            "tokens": [10, 11, 20],
+            "response_length": 1,
+            "rollout_topm_ids": [[101, 102, 103, 104, 105]],
+        }
+    ]
+    records = [
+        {
+            "sample_index": 0,
+            "response_index": 0,
+            "candidate_index": 0,
+            "candidate_token_id": 999,
+            "oracle_value": 1.0,
+        }
+    ]
+
+    requests = build_grouped_requests_for_mode(
+        "benchmark",
+        samples,
+        records,
+        topm=5,
+        max_samples=None,
+        max_response_positions_per_sample=None,
+    )
+
+    assert requests[0]["items"] == [[999]]
 
 
 def test_summarize_request_workload_labels_full_sequence_smoke_limits():

@@ -236,6 +236,29 @@ def build_full_sequence_topm_requests(
     return requests_payload
 
 
+def build_grouped_requests_for_mode(
+    mode: str,
+    samples: list[dict[str, Any]],
+    records: list[dict[str, Any]] | None,
+    *,
+    topm: int,
+    max_samples: int | None,
+    max_response_positions_per_sample: int | None,
+) -> list[dict[str, Any]]:
+    if mode == "benchmark":
+        if records is None:
+            raise ValueError("benchmark mode requires benchmark records")
+        return build_score_requests(samples, records)
+    if mode == "full_sequence":
+        return build_full_sequence_topm_requests(
+            samples,
+            topm=topm,
+            max_samples=max_samples,
+            max_response_positions_per_sample=max_response_positions_per_sample,
+        )
+    raise ValueError(f"unsupported mode: {mode}")
+
+
 def build_sampled_sequence_terminal_requests(
     samples: list[dict[str, Any]],
     *,
@@ -304,12 +327,23 @@ def flush_score_cache(endpoint: str, *, timeout: float) -> None:
 def split_requests_by_endpoint(
     requests_payload: list[dict[str, Any]],
     endpoints: list[str],
+    *,
+    strategy: str = "round_robin",
 ) -> list[tuple[str, list[dict[str, Any]]]]:
     if not endpoints:
         raise ValueError("at least one endpoint is required")
+    if strategy not in {"round_robin", "sample_affinity"}:
+        raise ValueError(f"unsupported endpoint sharding strategy: {strategy}")
     partitions = [(endpoint, []) for endpoint in endpoints]
     for index, request_payload in enumerate(requests_payload):
-        partitions[index % len(partitions)][1].append(request_payload)
+        if strategy == "sample_affinity":
+            key = request_payload["key"]
+            if not isinstance(key, (tuple, list)):
+                raise ValueError(f"sample_affinity requires tuple/list request keys, got {key!r}")
+            partition_index = int(key[0]) % len(partitions)
+        else:
+            partition_index = index % len(partitions)
+        partitions[partition_index][1].append(request_payload)
     return partitions
 
 
@@ -360,8 +394,9 @@ def score_requests_across_endpoints(
     timeout: float,
     use_session: bool,
     concurrency: int,
+    sharding_strategy: str = "round_robin",
 ) -> list[dict[str, Any]]:
-    partitions = split_requests_by_endpoint(requests_payload, endpoints)
+    partitions = split_requests_by_endpoint(requests_payload, endpoints, strategy=sharding_strategy)
 
     def score_partition(partition: tuple[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
         endpoint, partition_requests = partition
@@ -572,6 +607,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare naive and grouped SGLang RB candidate scoring.")
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--optimized-endpoints")
+    parser.add_argument("--endpoint-sharding-strategy", choices=["round_robin", "sample_affinity"], default="round_robin")
     parser.add_argument("--rollout-dump", required=True)
     parser.add_argument("--benchmark-summary")
     parser.add_argument("--benchmark-values")
@@ -616,16 +652,18 @@ def main() -> None:
         benchmark_summary = json.loads(Path(args.benchmark_summary).read_text(encoding="utf-8"))
         samples = load_group_samples(args.rollout_dump, benchmark_summary)
         records = load_jsonl(args.benchmark_values)
-        grouped_requests = build_score_requests(samples, records)
     else:
         dump = torch.load(args.rollout_dump, map_location="cpu", weights_only=False)
         samples = list(dump["samples"])
-    grouped_requests = build_full_sequence_topm_requests(
-            samples,
-            topm=args.topm,
-            max_samples=args.max_samples,
-            max_response_positions_per_sample=args.max_response_positions_per_sample,
-        )
+        records = None
+    grouped_requests = build_grouped_requests_for_mode(
+        args.mode,
+        samples,
+        records,
+        topm=args.topm,
+        max_samples=args.max_samples,
+        max_response_positions_per_sample=args.max_response_positions_per_sample,
+    )
     naive_requests = build_naive_score_requests(grouped_requests)
     workload_summary = summarize_request_workload(
         grouped_requests,
@@ -700,6 +738,7 @@ def main() -> None:
             timeout=args.timeout,
             use_session=bool(args.use_session),
             concurrency=args.concurrency,
+            sharding_strategy=args.endpoint_sharding_strategy,
         )
     grouped_cache_seconds = time.perf_counter() - start
 
@@ -796,6 +835,7 @@ def main() -> None:
         "endpoint": args.endpoint,
         "optimized_endpoints": optimized_endpoints,
         "optimized_endpoint_count": len(optimized_endpoints),
+        "endpoint_sharding_strategy": args.endpoint_sharding_strategy,
         "rollout_dump": args.rollout_dump,
         "benchmark_summary": args.benchmark_summary,
         "benchmark_values": args.benchmark_values,
