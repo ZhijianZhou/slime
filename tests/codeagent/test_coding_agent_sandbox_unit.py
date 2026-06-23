@@ -11,6 +11,7 @@ from examples.coding_agent_rl.sandbox import (
     evaluate,
     evaluate_with_details,
     initialize_swe_workspace,
+    install_ags_cos_toolchain,
     run_claude_code,
 )
 from slime.agent import timeline
@@ -36,6 +37,34 @@ def test_eval_cmd_configures_python_mirror_after_conda_before_tests(monkeypatch)
     assert body.index("# [swe-mirror] python") < body.index("python -m pytest")
 
 
+def test_eval_cmd_prepares_python_xdg_user_dirs_before_tests(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    body = _eval_cmd_script_body("/repo", "python -m pytest plyer/tests/test_screenshot.py", language="python")
+
+    assert ".config/user-dirs.dirs" in body
+    assert "XDG_PICTURES_DIR" in body
+    assert body.index(".config/user-dirs.dirs") < body.index("python -m pytest")
+
+
+def test_eval_cmd_configures_git_identity_before_tests():
+    body = _eval_cmd_script_body("/repo", "npm test", language="js")
+
+    assert "git config --global user.email" in body
+    assert "git config --global user.name" in body
+    assert body.index("git config --global user.email") < body.index("npm test")
+
+
+def test_eval_cmd_keeps_git_identity_when_official_command_resets_home():
+    body = _eval_cmd_script_body("/repo", "export HOME=/tmp; git commit --allow-empty -m test", language="js")
+
+    assert "export GIT_CONFIG_GLOBAL=/tmp/slime-gitconfig" in body
+    assert body.index("export GIT_CONFIG_GLOBAL=/tmp/slime-gitconfig") < body.index(
+        "git config --global user.email"
+    )
+    assert body.index("git config --global user.email") < body.index("export HOME=/tmp; git commit")
+
+
 def test_package_mirror_lines_route_language_specific_registries(monkeypatch):
     monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
 
@@ -48,6 +77,47 @@ def test_package_mirror_lines_route_language_specific_registries(monkeypatch):
     assert '$_SLIME_MIRROR_HOME/.cargo/config.toml' in rust
 
 
+def test_package_mirror_lines_configures_writable_npm_cache(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    ts = _package_mirror_lines("ts")
+
+    assert "NPM_CONFIG_CACHE=/tmp/slime-npm-cache" in ts
+    assert "npm_config_cache=/tmp/slime-npm-cache" in ts
+    assert "NPM_CONFIG_UNSAFE_PERM=true" in ts
+    assert "npm_config_unsafe_perm=true" in ts
+    assert "HOME=/tmp/slime-home" in ts
+    assert "TMPDIR=/tmp/slime-node-tmp" in ts
+    assert "mkdir -p /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache" in ts
+    assert "XDG_CONFIG_HOME=/tmp/slime-config" in ts
+    assert "XDG_CACHE_HOME=/tmp/slime-cache" in ts
+    assert "chmod -R a+rwX /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache /tmp/slime-config /tmp/slime-cache" in ts
+
+
+def test_package_mirror_lines_routes_babel_cache_to_writable_tmp(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    ts = _package_mirror_lines("ts")
+
+    assert "BABEL_CACHE_PATH=/tmp/slime-cache/babel-register.json" in ts
+    assert "mkdir -p /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache /tmp/slime-config /tmp/slime-cache" in ts
+    assert ts.index("BABEL_CACHE_PATH=/tmp/slime-cache/babel-register.json") < ts.index("npm config set registry")
+
+
+def test_eval_cmd_prepares_writable_playwright_browser_cache(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    python_body = _eval_cmd_script_body("/repo", "python -m pytest tests/test_browser.py", language="python")
+    ts_body = _eval_cmd_script_body("/repo", "npm run test:unit", language="ts")
+
+    assert "PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright" in python_body
+    assert "python -m playwright install chromium" in python_body
+    assert python_body.index("python -m playwright install chromium") < python_body.index("python -m pytest")
+    assert "PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright" in ts_body
+    assert "npx --no-install playwright install chromium" in ts_body
+    assert ts_body.index("npx --no-install playwright install chromium") < ts_body.index("npm run test:unit")
+
+
 def test_package_mirror_lines_use_agent_writable_home(monkeypatch):
     monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
 
@@ -55,12 +125,36 @@ def test_package_mirror_lines_use_agent_writable_home(monkeypatch):
         [
             _package_mirror_lines("python"),
             _package_mirror_lines("ts"),
+            _package_mirror_lines("go"),
             _package_mirror_lines("rust"),
         ]
     )
 
     assert "/root" not in combined
     assert "${HOME:-/home/agent}" in combined
+
+
+def test_package_mirror_lines_configures_writable_go_cache(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+
+    go = _package_mirror_lines("go")
+
+    assert "${HOME:-/home/agent}" in go
+    assert "GOPATH=" in go
+    assert "GOCACHE=" in go
+    assert "GOMODCACHE=" in go
+    assert "mkdir -p" in go
+
+
+def test_package_mirror_lines_keeps_go_checksum_db_enabled_by_default(monkeypatch):
+    monkeypatch.delenv("SWE_CONFIGURE_PACKAGE_MIRROR", raising=False)
+    monkeypatch.delenv("SWE_GOSUMDB", raising=False)
+    monkeypatch.delenv("REWARD_GOSUMDB", raising=False)
+
+    go = _package_mirror_lines("go")
+
+    assert "GOSUMDB=off" not in go
+    assert "GOSUMDB=sum.golang.google.cn" in go
 
 
 def test_package_mirror_lines_can_be_disabled(monkeypatch):
@@ -76,6 +170,14 @@ def test_testbed_conda_activation_does_not_shadow_active_env():
     assert script.index('if [ "$_SLIME_TESTBED_ACTIVE" != "1" ]') < script.index(
         "export PATH=/opt/miniconda3/bin:$PATH"
     )
+
+
+def test_testbed_conda_activation_recovers_from_swerex_python_fallback():
+    script = _testbed_conda_activation_script()
+
+    assert "/nix/swerex/venv/bin/python" in script
+    assert "export PATH=/usr/local/bin:$PATH" in script
+    assert script.index("/nix/swerex/venv/bin/python") < script.index("export PATH=/usr/local/bin:$PATH")
 
 
 def test_swebench_metadata_compat_commands_scope_legacy_sphinx_only():
@@ -122,6 +224,22 @@ class FakeSandbox:
 
     async def __aexit__(self, exc_type, exc, tb):
         return None
+
+
+@pytest.mark.anyio
+async def test_install_ags_cos_toolchain_does_not_require_system_xz():
+    sb = FakeSandbox()
+
+    await install_ags_cos_toolchain(sb)
+
+    [install_call] = sb.exec_calls
+    cmd = install_call["cmd"]
+    assert "tar -xJf" not in cmd
+    assert "(command -v python3" not in cmd
+    assert "if command -v python3" in cmd
+    assert "import lzma" in cmd
+    assert "tarfile.open" in cmd
+    assert "node --version && npm --version && claude --version" in cmd
 
 
 @pytest.mark.anyio
@@ -421,6 +539,52 @@ async def test_evaluate_with_details_exposes_swebench_grade(monkeypatch):
     assert details["swebench_grade"]["reward_tests_status"]["PASS_TO_PASS"]["success"] == ["test_point3D"]
 
 
+@pytest.mark.anyio
+async def test_evaluate_with_details_prefers_official_eval_parser(monkeypatch):
+    class ParserSandbox(FakeSandbox):
+        async def exec(self, cmd, user=None, env=None, timeout=None, check=None):
+            self.exec_calls.append(
+                {
+                    "cmd": cmd,
+                    "user": user,
+                    "env": dict(env or {}),
+                    "timeout": timeout,
+                    "check": check,
+                }
+            )
+            if f"bash {sandbox_mod._EVAL}" in cmd:
+                return (
+                    1,
+                    "tests/test_reconcile.py::test_existing PASSED [ 50%]\n"
+                    "tests/test_reconcile.py::test_fix PASSED [100%]\n",
+                    "",
+                )
+            return 0, "", ""
+
+    sb = ParserSandbox()
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    reward, solved, applied, details = await evaluate_with_details(
+        image="image",
+        workdir="/testbed",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="python -m pytest -vv tests/test_reconcile.py",
+        swebench={
+            "repo": "qontract-reconcile",
+            "instance_id": "qontract-reconcile_pr1",
+            "fail_to_pass": ["tests/test_reconcile.py::test_fix"],
+            "pass_to_pass": ["tests/test_reconcile.py::test_existing"],
+        },
+        official_eval={"log_parser": "parse_log_pytest"},
+    )
+
+    assert applied is True
+    assert solved is True
+    assert reward == 1.0
+    assert details["swebench_grade"]["parser"] == "parse_log_pytest"
+    assert "parser_error" not in details["swebench_grade"]
+
+
 def test_parse_error2task_reward_marker_uses_last_reward_json():
     stdout = (
         'SLIME_ERROR2TASK_REWARD_JSON={"overall": 0.25, "test_pass_rate": 0.25}\n'
@@ -473,6 +637,48 @@ async def test_evaluate_with_details_uses_error2task_reward_marker(monkeypatch):
     assert reward == 0.5
     assert details["error2task_grade"]["reward"] == 0.5
     assert details["error2task_grade"]["reward_json"]["passed"] == 3
+
+
+@pytest.mark.anyio
+async def test_evaluate_with_details_forwards_eval_run_user(monkeypatch):
+    sb = FakeSandbox()
+    monkeypatch.setattr(sandbox_mod, "make_sandbox", lambda _image: sb)
+
+    await evaluate_with_details(
+        image="image",
+        workdir="/workspace",
+        diff_text="diff --git a/f.py b/f.py\n+fix\n",
+        eval_cmd="pytest",
+        run_user="root",
+    )
+
+    eval_execs = [call for call in sb.exec_calls if call["cmd"] == f"bash {sandbox_mod._EVAL}"]
+    assert eval_execs
+    assert eval_execs[-1]["user"] == "root"
+
+
+@pytest.mark.anyio
+async def test_run_eval_cmd_prepares_writable_python_install_targets_for_agent():
+    sb = FakeSandbox()
+
+    await sandbox_mod._run_eval_cmd(
+        sb,
+        workdir="/workspace/repo",
+        cmd="python -m pytest",
+        timeout=60,
+        language="python",
+        run_user="agent",
+    )
+
+    prepare_calls = [call for call in sb.exec_calls if "/usr/local/lib" in call["cmd"]]
+    assert prepare_calls
+    assert prepare_calls[0]["user"] == "root"
+    assert prepare_calls[0]["check"] is False
+    assert "exports" in prepare_calls[0]["cmd"]
+    assert "site-packages" in prepare_calls[0]["cmd"]
+    assert "dist-packages" in prepare_calls[0]["cmd"]
+    eval_call = next(call for call in sb.exec_calls if call["cmd"] == f"bash {sandbox_mod._EVAL}")
+    assert sb.exec_calls.index(prepare_calls[0]) < sb.exec_calls.index(eval_call)
 
 
 @pytest.mark.anyio

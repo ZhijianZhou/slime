@@ -6,6 +6,7 @@ from aiohttp import ClientResponseError
 
 from examples.coding_agent_rl import generate as cagent_generate
 from examples.coding_agent_rl.sandbox import ClaudeRunResult
+from slime.utils.metric_utils import compute_rollout_step
 from slime.utils.types import Sample
 
 
@@ -76,6 +77,63 @@ def test_metadata_preserves_error2task_payload():
     }
 
 
+def test_metadata_defaults_swerebenchv2_eval_user_to_root():
+    sample = Sample(
+        prompt="fix bug",
+        label="cuyz__valinor-507",
+        metadata={
+            "instance_id": "cuyz__valinor-507",
+            "data_source": "swe_rebench_v2",
+            "image": "image",
+            "workdir": "/repo",
+            "eval_cmd": "su nonroot -c 'vendor/bin/phpunit'",
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert md["eval_user"] == "root"
+
+
+def test_metadata_prefers_swerebenchv2_official_eval_command_with_safe_setup():
+    sample = Sample(
+        prompt="fix bug",
+        label="astropy__specutils-1118",
+        metadata={
+            "instance_id": "astropy__specutils-1118",
+            "data_source": "swe_rebench_v2",
+            "image": "image",
+            "workdir": "/specutils",
+            "eval_cmd": "python -m pytest -vv fallback.py",
+            "official_eval": {
+                "install": [
+                    "pip install -q -e .[test]",
+                    "sed -i 's/asdf_schema_root/# asdf_schema_root/' setup.cfg",
+                ],
+                "install_in_eval": False,
+                "test_patch_b64": "ZGlmZiAtLWdpdCBhL3NwZWN1dGlscy90ZXN0cy90ZXN0X2NvcnJlbGF0aW9uLnB5IGIvc3BlY3V0aWxzL3Rlc3RzL3Rlc3RfY29ycmVsYXRpb24ucHkK",
+                "test_cmd": ["pytest specutils/tests/test_correlation.py"],
+                "log_parser": "parse_log_pytest",
+            },
+            "swebench": {
+                "repo": "astropy/specutils",
+                "fail_to_pass": ["specutils/tests/test_correlation.py::test_autocorrelation"],
+                "pass_to_pass": [],
+                "test_patch_b64": "ZGlmZiAtLWdpdCBhL3NwZWN1dGlscy90ZXN0cy90ZXN0X2NvcnJlbGF0aW9uLnB5IGIvc3BlY3V0aWxzL3Rlc3RzL3Rlc3RfY29ycmVsYXRpb24ucHkK",
+            },
+        },
+    )
+
+    md = cagent_generate._metadata(sample)
+
+    assert "pip install -q -e" not in md["eval_cmd"]
+    assert "sed -i 's/asdf_schema_root/# asdf_schema_root/' setup.cfg" in md["eval_cmd"]
+    assert "pytest specutils/tests/test_correlation.py" in md["eval_cmd"]
+    assert "python -m pytest -vv fallback.py" not in md["eval_cmd"]
+    assert md["eval_user"] == "root"
+    assert md["official_eval"]["log_parser"] == "parse_log_pytest"
+
+
 def test_abort_result_writes_claude_diagnostics_to_sidecar(tmp_path):
     sample = Sample(
         prompt="fix bug",
@@ -90,6 +148,7 @@ def test_abort_result_writes_claude_diagnostics_to_sidecar(tmp_path):
         exit_code=7,
         trajectory_path="/testbed/claude_code_trajectory.jsonl",
         trajectory_jsonl='{"type":"result","subtype":"error"}\n',
+        prompt="Read PROBLEM_STATEMENT.md and fix it.",
     )
 
     aborted = cagent_generate._abort_result(
@@ -107,6 +166,7 @@ def test_abort_result_writes_claude_diagnostics_to_sidecar(tmp_path):
     assert payload["instance_id"] == "repo__repo-1"
     assert payload["session_id"] == "session-1"
     assert payload["claude_exit_code"] == 7
+    assert payload["claude_prompt"] == "Read PROBLEM_STATEMENT.md and fix it."
     assert payload["claude_trajectory_jsonl"] == '{"type":"result","subtype":"error"}\n'
     assert aborted.metadata["claude_exit_code"] == 7
     assert aborted.metadata["claude_diagnostic_path"] == str(diag_path)
@@ -114,7 +174,10 @@ def test_abort_result_writes_claude_diagnostics_to_sidecar(tmp_path):
 
 
 def test_persist_model_patch_writes_sidecar_and_updates_diagnostic(tmp_path):
-    args = SimpleNamespace(save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"))
+    args = SimpleNamespace(
+        save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"),
+        wandb_always_use_train_step=False,
+    )
     diag_path = tmp_path / "claude_diagnostics" / "session-1.json"
     diag_path.parent.mkdir()
     diag_path.write_text(json.dumps({"session_id": "session-1"}) + "\n")
@@ -125,17 +188,42 @@ def test_persist_model_patch_writes_sidecar_and_updates_diagnostic(tmp_path):
         instance_id="repo__repo-1",
         session_id="session-1",
         rollout_id=3,
+        rollout_context_id=3,
         diff_text=diff_text,
         claude_details={"claude_diagnostic_path": str(diag_path)},
     )
 
-    patch_path = tmp_path / "generated_patches" / "repo__repo-1__r3__session-1.patch"
+    step = compute_rollout_step(args, 3)
+    patch_path = tmp_path / "generated_patches" / "rollout_3" / f"step_{step}" / "repo__repo-1__r3__session-1.patch"
     assert patch_path.read_text() == diff_text
     assert details["model_patch_path"] == str(patch_path)
     assert details["model_patch_bytes"] == len(diff_text.encode())
     assert len(details["model_patch_sha256"]) == 64
     payload = json.loads(diag_path.read_text())
     assert payload["model_patch_path"] == str(patch_path)
+
+
+def test_persist_model_patch_separates_eval_rollout_and_step(tmp_path):
+    args = SimpleNamespace(
+        save_debug_rollout_data=str(tmp_path / "rollout_{rollout_id}.pt"),
+        wandb_always_use_train_step=False,
+    )
+    diff_text = "diff --git a/src/foo.py b/src/foo.py\n"
+
+    details = cagent_generate._persist_model_patch(
+        args=args,
+        instance_id="repo__repo-1",
+        session_id="session-1",
+        rollout_id=None,
+        rollout_context_id=7,
+        evaluation=True,
+        diff_text=diff_text,
+    )
+
+    step = compute_rollout_step(args, 7)
+    patch_path = tmp_path / "generated_patches" / "rollout_eval_7" / f"step_{step}" / "repo__repo-1__runknown__session-1.patch"
+    assert patch_path.read_text() == diff_text
+    assert details["model_patch_path"] == str(patch_path)
 
 
 def test_persist_eval_outputs_writes_logs_and_removes_raw_details(tmp_path):

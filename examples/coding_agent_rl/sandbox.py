@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from examples.coding_agent_rl.swebench_eval import grade_swebench_eval
+from examples.coding_agent_rl.swebench_eval import grade_official_eval, grade_swebench_eval
 from slime.agent import timeline
 from slime.agent.sandbox import AGSSandbox, Sandbox, make_sandbox
 
@@ -77,6 +77,30 @@ CLAUDE_CODE_ENV_PASSTHROUGH = (
     "MAX_MCP_OUTPUT_TOKENS",
     "MAX_THINKING_TOKENS",
     "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
+    "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
+    "ENABLE_ENHANCED_TELEMETRY_BETA",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_SERVICE_NAME",
+    "OTEL_RESOURCE_ATTRIBUTES",
+    "OTEL_TRACES_EXPORTER",
+    "OTEL_METRICS_EXPORTER",
+    "OTEL_LOGS_EXPORTER",
+    "OTEL_TRACES_EXPORT_INTERVAL",
+    "OTEL_METRIC_EXPORT_INTERVAL",
+    "OTEL_LOGS_EXPORT_INTERVAL",
+    "OTEL_LOG_TOOL_DETAILS",
+    "OTEL_LOG_TOOL_CONTENT",
+    "OTEL_LOG_USER_PROMPTS",
 )
 CC_PROMPT = os.environ.get(
     "SWE_CC_PROMPT",
@@ -92,6 +116,7 @@ class ClaudeRunResult:
     exit_code: int
     trajectory_path: str
     trajectory_jsonl: str = ""
+    prompt: str = ""
 
     def __int__(self) -> int:
         return self.exit_code
@@ -125,6 +150,11 @@ def _testbed_conda_activation_script() -> str:
         "&& [ -d /opt/miniconda3/bin ]; then\n"
         "    export PATH=/opt/miniconda3/bin:$PATH\n"
         "fi\n"
+        'if [ "$_SLIME_TESTBED_ACTIVE" != "1" ] '
+        "&& [ \"$(command -v python 2>/dev/null || true)\" = /nix/swerex/venv/bin/python ] "
+        "&& [ -x /usr/local/bin/python ]; then\n"
+        "    export PATH=/usr/local/bin:$PATH\n"
+        "fi\n"
     )
 
 
@@ -139,6 +169,33 @@ def _mirror_home_lines() -> str:
         "    _SLIME_MIRROR_HOME=/home/agent\n"
         "fi\n"
         'export HOME="$_SLIME_MIRROR_HOME"\n'
+    )
+
+
+def _git_identity_lines() -> str:
+    return (
+        "export GIT_CONFIG_GLOBAL=/tmp/slime-gitconfig\n"
+        "if command -v git >/dev/null 2>&1; then\n"
+        "    touch \"$GIT_CONFIG_GLOBAL\" || true\n"
+        "    chmod a+rw \"$GIT_CONFIG_GLOBAL\" || true\n"
+        "    git config --global user.email slime-eval@example.com || true\n"
+        "    git config --global user.name slime-eval || true\n"
+        "fi\n"
+    )
+
+
+def _xdg_user_dirs_lines(language: str = "") -> str:
+    lang = (language or "").strip().lower()
+    if lang not in {"", "python"}:
+        return ""
+    return (
+        "# [swe-xdg] prepare Linux user-dirs for desktop-adjacent Python tests\n"
+        '_SLIME_XDG_HOME="${HOME:-/home/agent}"\n'
+        'mkdir -p "$_SLIME_XDG_HOME/.config" "$_SLIME_XDG_HOME/Pictures" || true\n'
+        'if ! [ -f "$_SLIME_XDG_HOME/.config/user-dirs.dirs" ]; then\n'
+        "    printf '%s\\n' 'XDG_PICTURES_DIR=\"$HOME/Pictures\"' > \"$_SLIME_XDG_HOME/.config/user-dirs.dirs\" || true\n"
+        "fi\n"
+        'chmod -R a+rwX "$_SLIME_XDG_HOME/.config" "$_SLIME_XDG_HOME/Pictures" || true\n'
     )
 
 
@@ -167,6 +224,10 @@ def _package_mirror_lines(language: str = "") -> str:
         return (
             "# [swe-mirror] python: configure pip mirror\n"
             f"{_mirror_home_lines()}"
+            "export XDG_CACHE_HOME=/tmp/slime-cache\n"
+            "export PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright\n"
+            "mkdir -p /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "chmod -R a+rwX /tmp/slime-cache || true\n"
             "if command -v python >/dev/null 2>&1; then\n"
             '    mkdir -p "$_SLIME_MIRROR_HOME/.config/pip" || true\n'
             f"    python -m pip config set global.index-url {index_url} || true\n"
@@ -187,7 +248,21 @@ def _package_mirror_lines(language: str = "") -> str:
         )
         return (
             "# [swe-mirror] js/ts: configure npm/yarn/pnpm registry\n"
-            f"{_mirror_home_lines()}"
+            "export HOME=/tmp/slime-home\n"
+            "export _SLIME_MIRROR_HOME=/tmp/slime-home\n"
+            "export NPM_CONFIG_CACHE=/tmp/slime-npm-cache\n"
+            "export npm_config_cache=/tmp/slime-npm-cache\n"
+            "export NPM_CONFIG_USERCONFIG=/tmp/slime-home/.npmrc\n"
+            "export npm_config_userconfig=/tmp/slime-home/.npmrc\n"
+            "export NPM_CONFIG_UNSAFE_PERM=true\n"
+            "export npm_config_unsafe_perm=true\n"
+            "export TMPDIR=/tmp/slime-node-tmp\n"
+            "export XDG_CONFIG_HOME=/tmp/slime-config\n"
+            "export XDG_CACHE_HOME=/tmp/slime-cache\n"
+            "export PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright\n"
+            "export BABEL_CACHE_PATH=/tmp/slime-cache/babel-register.json\n"
+            "mkdir -p /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache /tmp/slime-config /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "chmod -R a+rwX /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache /tmp/slime-config /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
             f"export NPM_CONFIG_REGISTRY={registry}\n"
             f"printf 'registry=%s\\n' {registry} > \"$_SLIME_MIRROR_HOME/.npmrc\" || true\n"
             "if command -v npm >/dev/null 2>&1; then\n"
@@ -199,17 +274,23 @@ def _package_mirror_lines(language: str = "") -> str:
             "if command -v pnpm >/dev/null 2>&1; then\n"
             f"    pnpm config set registry {registry} || true\n"
             "fi\n"
+            "chmod -R a+rwX /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache /tmp/slime-config /tmp/slime-cache || true\n"
         )
 
     if lang == "go":
         proxy = shlex.quote(_env_value("SWE_GOPROXY", "REWARD_GOPROXY", "https://mirrors.tencent.com/go/,direct"))
-        sumdb = shlex.quote(_env_value("SWE_GOSUMDB", "REWARD_GOSUMDB", "off"))
+        sumdb = shlex.quote(_env_value("SWE_GOSUMDB", "REWARD_GOSUMDB", "sum.golang.google.cn"))
         return (
             "# [swe-mirror] go: configure GOPROXY/GOSUMDB\n"
+            f"{_mirror_home_lines()}"
+            'export GOPATH="${GOPATH:-$_SLIME_MIRROR_HOME/go}"\n'
+            'export GOCACHE="${GOCACHE:-$_SLIME_MIRROR_HOME/.cache/go-build}"\n'
+            'export GOMODCACHE="${GOMODCACHE:-$GOPATH/pkg/mod}"\n'
+            'mkdir -p "$GOPATH" "$GOCACHE" "$GOMODCACHE" || true\n'
             f"export GOPROXY={proxy}\n"
             f"export GOSUMDB={sumdb}\n"
             "if command -v go >/dev/null 2>&1; then\n"
-            "    go env -w GOPROXY=$GOPROXY GOSUMDB=$GOSUMDB || true\n"
+            "    go env -w GOPATH=$GOPATH GOCACHE=$GOCACHE GOMODCACHE=$GOMODCACHE GOPROXY=$GOPROXY GOSUMDB=$GOSUMDB || true\n"
             "fi\n"
         )
 
@@ -235,12 +316,46 @@ def _package_mirror_lines(language: str = "") -> str:
     return f"# [swe-mirror] no package mirror config for language={lang!r} (skipped)\n"
 
 
+def _playwright_browser_setup_lines(language: str = "") -> str:
+    lang = (language or "").strip().lower()
+    if lang in {"", "python"}:
+        return (
+            "# [swe-playwright] prepare writable browser cache when playwright is installed\n"
+            "export XDG_CACHE_HOME=/tmp/slime-cache\n"
+            "export PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright\n"
+            "mkdir -p /tmp/slime-cache/ms-playwright || true\n"
+            "chmod -R a+rwX /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "if command -v python >/dev/null 2>&1 "
+            "&& python -c \"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('playwright') else 1)\" "
+            ">/dev/null 2>&1; then\n"
+            "    python -m playwright install chromium || true\n"
+            "    chmod -R a+rwX /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "fi\n"
+        )
+    if lang in {"js", "ts", "javascript", "typescript", "node"}:
+        return (
+            "# [swe-playwright] prepare writable browser cache when playwright is installed\n"
+            "export PLAYWRIGHT_BROWSERS_PATH=/tmp/slime-cache/ms-playwright\n"
+            "mkdir -p /tmp/slime-cache/ms-playwright || true\n"
+            "chmod -R a+rwX /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "if [ -d node_modules/playwright ] || [ -d node_modules/playwright-chromium ] "
+            "|| [ -d node_modules/@playwright/test ]; then\n"
+            "    npx --no-install playwright install chromium || true\n"
+            "    chmod -R a+rwX /tmp/slime-cache /tmp/slime-cache/ms-playwright || true\n"
+            "fi\n"
+        )
+    return ""
+
+
 def _eval_cmd_script_body(workdir: str, cmd: str, language: str = "") -> str:
     return (
         "set -e\n"
         f"cd {shlex.quote(workdir)}\n"
         f"{_testbed_conda_activation_script()}"
         f"{_package_mirror_lines(language)}"
+        f"{_xdg_user_dirs_lines(language)}"
+        f"{_git_identity_lines()}"
+        f"{_playwright_browser_setup_lines(language)}"
         f"{cmd}\n"
     )
 
@@ -408,10 +523,11 @@ async def tune_ags_tcp_slow_start_after_idle(sb: Sandbox) -> None:
     value = SWE_AGS_TCP_SLOW_START_AFTER_IDLE
     if value == "" or value.lower() in {"skip", "off", "false", "none"}:
         return
+    quoted_value = shlex.quote(value)
     cmd = (
         "set +e; "
-        f"sysctl -w net.ipv4.tcp_slow_start_after_idle={shlex.quote(value)} 2>/dev/null "
-        "|| echo 'sysctl -w failed'; "
+        f"sysctl -w net.ipv4.tcp_slow_start_after_idle={quoted_value} 2>/dev/null "
+        f"|| echo {quoted_value} > /proc/sys/net/ipv4/tcp_slow_start_after_idle; "
         "echo -n 'tcp_slow_start_after_idle='; "
         "cat /proc/sys/net/ipv4/tcp_slow_start_after_idle 2>/dev/null "
         "|| echo '?'"
@@ -438,7 +554,28 @@ async def install_ags_cos_toolchain(sb: Sandbox) -> None:
         "set -euxo pipefail && "
         f"test -r {node_pkg} && test -r {cc_pkg} && "
         f"rm -rf {node_dir} {cc_dir} && mkdir -p {node_dir} {cc_dir} && "
-        f"tar -xJf {node_pkg} -C {node_dir} --strip-components=1 && "
+        "if command -v python3 >/dev/null 2>&1; then _SLIME_PY=python3; else _SLIME_PY=python; fi; "
+        f"\"$_SLIME_PY\" - {node_pkg} {node_dir} <<'__SLIME_NODE_XZ_PY__'\n"
+        "import lzma\n"
+        "import os\n"
+        "import sys\n"
+        "import tarfile\n"
+        "pkg, dst = sys.argv[1:3]\n"
+        "base = os.path.abspath(dst)\n"
+        "with lzma.open(pkg, 'rb') as raw:\n"
+        "    with tarfile.open(fileobj=raw, mode='r:') as tar:\n"
+        "        for member in tar.getmembers():\n"
+        "            parts = member.name.split('/')\n"
+        "            if len(parts) <= 1:\n"
+        "                continue\n"
+        "            member.name = '/'.join(parts[1:])\n"
+        "            if not member.name:\n"
+        "                continue\n"
+        "            target = os.path.abspath(os.path.join(dst, member.name))\n"
+        "            if target != base and not target.startswith(base + os.sep):\n"
+        "                raise RuntimeError(f'unsafe tar member: {member.name}')\n"
+        "            tar.extract(member, dst)\n"
+        "__SLIME_NODE_XZ_PY__\n"
         f"tar -xzf {cc_pkg} -C {cc_dir} && "
         f"ln -sf {SWE_AGS_NODE_DIR}/bin/node /usr/local/bin/node && "
         f"ln -sf {SWE_AGS_NODE_DIR}/bin/npm /usr/local/bin/npm && "
@@ -676,6 +813,7 @@ async def run_claude_code(
     instance_id: str = "",
 ) -> ClaudeRunResult:
     """Prepare the SWE workspace, write PROBLEM_STATEMENT.md, then run CC."""
+    effective_prompt = prompt or CC_PROMPT
     initialized = await initialize_swe_workspace(
         sb,
         workdir=workdir,
@@ -692,6 +830,7 @@ async def run_claude_code(
             exit_code=125,
             trajectory_path=f"{workdir}/claude_code_trajectory.jsonl",
             trajectory_jsonl="",
+            prompt=effective_prompt,
         )
     await sb.write_file(
         f"{workdir}/PROBLEM_STATEMENT.md",
@@ -703,7 +842,7 @@ async def run_claude_code(
         workdir=workdir,
         session_id=session_id,
         adapter_url=adapter_url,
-        prompt=prompt or CC_PROMPT,
+        prompt=effective_prompt,
         time_budget_sec=time_budget_sec,
     )
 
@@ -794,6 +933,7 @@ async def _spawn_claude_code(
         exit_code=exit_code,
         trajectory_path=traj,
         trajectory_jsonl=trajectory_jsonl,
+        prompt=prompt,
     )
 
 
@@ -821,8 +961,10 @@ async def evaluate(
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
     swebench: dict | None = None,
+    official_eval: dict | None = None,
     error2task: dict | None = None,
     language: str = "",
+    run_user: str = "agent",
     timeout_sec: int = 600,
     timeline_session_id: str | None = None,
     instance_id: str = "",
@@ -836,8 +978,10 @@ async def evaluate(
         pre_commands=pre_commands,
         swe_smith_bug_patch=swe_smith_bug_patch,
         swebench=swebench,
+        official_eval=official_eval,
         error2task=error2task,
         language=language,
+        run_user=run_user,
         timeout_sec=timeout_sec,
         timeline_session_id=timeline_session_id,
         instance_id=instance_id,
@@ -855,8 +999,10 @@ async def evaluate_with_details(
     pre_commands: list[str] | str | None = None,
     swe_smith_bug_patch: str | None = None,
     swebench: dict | None = None,
+    official_eval: dict | None = None,
     error2task: dict | None = None,
     language: str = "",
+    run_user: str = "agent",
     timeout_sec: int = 600,
     timeline_session_id: str | None = None,
     instance_id: str = "",
@@ -893,24 +1039,33 @@ async def evaluate_with_details(
         if swepro:
             r, s = await _run_swepro(ev, workdir, swepro, timeout_sec)
             return r, s, True, {}
-        r, s, out, err = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec, language=language)
+        r, s, out, err = await _run_eval_cmd(ev, workdir, eval_cmd, timeout_sec, language=language, run_user=run_user)
         details: dict = {
             "_eval_stdout": out,
             "_eval_stderr": err,
         }
-        if swebench:
-            grade = grade_swebench_eval(
-                repo=str(swebench.get("repo") or ""),
-                instance_id=str(swebench.get("instance_id") or ""),
+        grade = None
+        if swebench and official_eval:
+            grade = grade_official_eval(
+                log_parser=str(official_eval.get("log_parser") or ""),
                 fail_to_pass=[str(x) for x in swebench.get("fail_to_pass") or []],
                 pass_to_pass=[str(x) for x in swebench.get("pass_to_pass") or []],
                 stdout=out,
                 stderr=err,
             )
-            if grade is not None:
-                r = float(grade["reward"])
-                s = bool(grade["resolved"])
-                details["swebench_grade"] = grade
+        if swebench and grade is None:
+            grade = grade_swebench_eval(
+                repo=str(swebench.get("repo") or ""),
+                instance_id=str(swebench.get("instance_id") or instance_id or ""),
+                fail_to_pass=[str(x) for x in swebench.get("fail_to_pass") or []],
+                pass_to_pass=[str(x) for x in swebench.get("pass_to_pass") or []],
+                stdout=out,
+                stderr=err,
+            )
+        if grade is not None:
+            r = float(grade["reward"])
+            s = bool(grade["resolved"])
+            details["swebench_grade"] = grade
         if error2task:
             parsed = parse_error2task_reward_marker(out, err)
             if parsed is not None:
@@ -1028,8 +1183,19 @@ async def _run_eval_cmd(
     timeout: int,
     *,
     language: str = "",
+    run_user: str = "agent",
 ) -> tuple[float, bool, str, str]:
-    await ev.write_file(_EVAL, _eval_cmd_script_body(workdir, cmd, language=language), user="agent")
-    await ev.exec(f"chmod 755 {_EVAL}", user="agent", check=False, timeout=30)
-    ec, out, err = await ev.exec(f"bash {_EVAL}", user="agent", check=False, timeout=timeout)
+    user = run_user if run_user in {"agent", "root"} else "agent"
+    if user == "agent" and (language or "").strip().lower() in {"", "python"}:
+        await ev.exec(
+            "find /usr/local/lib -maxdepth 1 -type d -name 'python*' "
+            "-exec sh -c 'for d in \"$1/exports\" \"$1/site-packages\" \"$1/dist-packages\"; do "
+            "mkdir -p \"$d\" && chmod -R a+rwX \"$d\"; done' sh {} \\; || true",
+            user="root",
+            check=False,
+            timeout=30,
+        )
+    await ev.write_file(_EVAL, _eval_cmd_script_body(workdir, cmd, language=language), user=user)
+    await ev.exec(f"chmod 755 {_EVAL}", user=user, check=False, timeout=30)
+    ec, out, err = await ev.exec(f"bash {_EVAL}", user=user, check=False, timeout=timeout)
     return (1.0 if ec == 0 else 0.0), ec == 0, out or "", err or ""

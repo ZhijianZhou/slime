@@ -48,6 +48,36 @@ def test_swebench_eval_cmd_public_module_builds_parser_visible_pytest_commands()
     assert "'astropy/io/ascii/tests/test_qdp.py::test_roundtrip[True]'" in cmd
 
 
+def test_swebench_eval_cmd_builds_mypy_case_selection_with_k_expression():
+    mod = load_eval_cmd_module()
+    test_patch = (
+        "diff --git a/test-data/unit/check-selftype.test b/test-data/unit/check-selftype.test\n"
+        "--- a/test-data/unit/check-selftype.test\n"
+        "+++ b/test-data/unit/check-selftype.test\n"
+        "@@ -1,2 +1,4 @@\n"
+        "+[case testSelfTypeOverrideCompatibilityTypeVar]\n"
+        "+[case testSelfTypeOverrideCompatibilitySelfTypeVar]\n"
+    )
+
+    cmd = mod.build_eval_cmd(
+        repo="python/mypy",
+        version="1.3",
+        test_patch=test_patch,
+        fail_to_pass=[
+            "mypy/test/testcheck.py::TypeCheckSuite::check-selftype.test::testSelfTypeOverrideCompatibilityTypeVar",
+            "mypy/test/testcheck.py::TypeCheckSuite::check-selftype.test::testSelfTypeOverrideCompatibilitySelfTypeVar",
+        ],
+        pass_to_pass=[
+            "mypy/test/testcheck.py::TypeCheckSuite::check-selftype.test::testSelfTypeSuper"
+        ],
+    )
+
+    assert "python -m pytest -vv mypy/test/testcheck.py -k " in cmd
+    assert "testSelfTypeOverrideCompatibilityTypeVar" in cmd
+    assert "testSelfTypeOverrideCompatibilitySelfTypeVar" in cmd
+    assert "python -m pytest -vv \"testSelfType" not in cmd
+
+
 def test_gold_verifier_reuses_public_swebench_eval_cmd_builder():
     mod = load_module()
     eval_cmd_mod = load_eval_cmd_module()
@@ -128,6 +158,608 @@ def test_build_eval_jobs_rebuilds_swebench_eval_cmd_from_test_patch_metadata():
         "./tests/runtests.py --verbosity 2 --settings=test_sqlite --parallel 1 utils_tests.test_dateparse"
     )
     assert "python -m pytest -q 'test_negative" not in jobs[0]["eval_cmd"]
+
+
+def test_build_eval_jobs_prefers_official_eval_command_metadata():
+    mod = load_module()
+    rows = [
+        {
+            "label": "behat__gherkin-343",
+            "gold_patch": "diff --git a/src/parser.php b/src/parser.php\n+fix\n",
+            "metadata": {
+                "instance_id": "behat__gherkin-343",
+                "image": "registry/php:tag",
+                "workdir": "/Gherkin",
+                "language": "php",
+                "eval_cmd": "python -m pytest -vv fallback",
+                "official_eval": {
+                    "install": ["composer install --no-interaction"],
+                    "test_cmd": ["./vendor/bin/phpunit --testdox"],
+                    "log_parser": "parse_log_phpunit",
+                },
+                "swebench": {
+                    "repo": "Behat/Gherkin",
+                    "base_commit": "abc123",
+                    "fail_to_pass": ["Feature background cannot come after first scenario"],
+                    "pass_to_pass": ["Feature files parse"],
+                    "test_patch_b64": mod._b64("diff --git a/tests/feature.feature b/tests/feature.feature\n"),
+                },
+            },
+        }
+    ]
+
+    jobs, missing = mod.build_eval_jobs(rows, num_repeats=1, source_parquet="")
+
+    assert missing == []
+    assert jobs[0]["official_eval"]["log_parser"] == "parse_log_phpunit"
+    assert "python -m pytest" not in jobs[0]["eval_cmd"]
+    assert "composer install --no-interaction" in jobs[0]["eval_cmd"]
+    assert "./vendor/bin/phpunit --testdox" in jobs[0]["eval_cmd"]
+
+
+def test_official_eval_cmd_repairs_agent_writable_paths_after_test_patch():
+    mod = load_eval_cmd_module()
+
+    cmd = mod.official_eval_cmd(
+        {
+            "test_patch_b64": mod._b64("diff --git a/test/baseline.json b/test/baseline.json\n"),
+            "install": ["export DEBIAN_FRONTEND=noninteractive"],
+            "test_cmd": ["npm test -- --reporter spec --no-colors"],
+            "install_in_eval": False,
+            "run_user": "root",
+        }
+    )
+
+    assert "git apply -v --3way" in cmd
+    assert "chown -R agent:agent . /tmp/slime-home /tmp/slime-node-tmp /tmp/slime-npm-cache" in cmd
+    assert cmd.index("git apply -v --3way") < cmd.index("chown -R agent:agent")
+    assert cmd.index("chown -R agent:agent") < cmd.index("npm test -- --reporter spec --no-colors")
+
+
+def test_build_eval_jobs_skips_swerebench_runtime_install_commands():
+    mod = load_module()
+    rows = [
+        {
+            "label": "cuyz__valinor-507",
+            "gold_patch": "diff --git a/src/Mapper.php b/src/Mapper.php\n+fix\n",
+            "metadata": {
+                "instance_id": "cuyz__valinor-507",
+                "image": "registry/php:tag",
+                "workdir": "/Valinor",
+                "language": "php",
+                "data_source": "swe_rebench_v2",
+                "eval_cmd": "python -m pytest -vv fallback",
+                "official_eval": {
+                    "install": [
+                        "composer install --no-interaction",
+                        "chown nonroot:nonroot vendor",
+                    ],
+                    "test_patch_b64": mod._b64(
+                        "diff --git a/tests/LocalTypeAliasMappingTest.php b/tests/LocalTypeAliasMappingTest.php\n"
+                    ),
+                    "test_cmd": [
+                        'su nonroot -c "cd /Valinor && php vendor/bin/phpunit --testdox --no-progress"'
+                    ],
+                    "log_parser": "parse_log_phpunit",
+                },
+                "swebench": {
+                    "repo": "cuyz/valinor",
+                    "base_commit": "abc123",
+                    "fail_to_pass": ["Local type alias is mapped"],
+                    "pass_to_pass": ["Existing aliases still map"],
+                    "test_patch_b64": mod._b64("diff --git a/tests/LocalTypeAliasMappingTest.php b/tests/LocalTypeAliasMappingTest.php\n"),
+                },
+            },
+        }
+    ]
+
+    jobs, missing = mod.build_eval_jobs(rows, num_repeats=1, source_parquet="")
+
+    assert missing == []
+    assert "composer install --no-interaction" not in jobs[0]["eval_cmd"]
+    assert "chown nonroot:nonroot vendor" not in jobs[0]["eval_cmd"]
+    assert "git apply -v --3way --recount --ignore-space-change --whitespace=nowarn /tmp/swe_test.patch" in jobs[0]["eval_cmd"]
+    assert "php vendor/bin/phpunit --testdox --no-progress" in jobs[0]["eval_cmd"]
+
+
+def test_build_eval_jobs_keeps_safe_swerebench_setup_commands_when_skipping_install():
+    mod = load_module()
+    rows = [
+        {
+            "label": "astropy__specutils-1118",
+            "gold_patch": "diff --git a/specutils/correlation.py b/specutils/correlation.py\n+fix\n",
+            "metadata": {
+                "instance_id": "astropy__specutils-1118",
+                "image": "registry/python:tag",
+                "workdir": "/specutils",
+                "language": "python",
+                "data_source": "swe_rebench_v2",
+                "official_eval": {
+                    "install": [
+                        "pip install -q -e .[test]",
+                        "mv old_module.py new_module.py",
+                        "cp .env.example .env",
+                        "sed -i 's/asdf_schema_root/# asdf_schema_root/' setup.cfg",
+                        "sed -i 's/asdf_schema_tests_enabled/# asdf_schema_tests_enabled/' setup.cfg",
+                    ],
+                    "test_patch_b64": mod._b64(
+                        "diff --git a/specutils/tests/test_correlation.py b/specutils/tests/test_correlation.py\n"
+                    ),
+                    "test_cmd": ["pytest specutils/tests/test_correlation.py"],
+                    "log_parser": "parse_log_pytest",
+                },
+                "swebench": {
+                    "repo": "astropy/specutils",
+                    "fail_to_pass": ["specutils/tests/test_correlation.py::test_autocorrelation"],
+                    "pass_to_pass": [],
+                },
+            },
+        }
+    ]
+
+    jobs, missing = mod.build_eval_jobs(rows, num_repeats=1, source_parquet="")
+
+    assert missing == []
+    assert "pip install -q -e" not in jobs[0]["eval_cmd"]
+    assert "mv old_module.py new_module.py" in jobs[0]["eval_cmd"]
+    assert "cp .env.example .env" in jobs[0]["eval_cmd"]
+    assert "sed -i 's/asdf_schema_root/# asdf_schema_root/' setup.cfg" in jobs[0]["eval_cmd"]
+    assert "sed -i 's/asdf_schema_tests_enabled/# asdf_schema_tests_enabled/' setup.cfg" in jobs[0]["eval_cmd"]
+
+
+def test_official_eval_cmd_keeps_service_start_when_skipping_install():
+    mod = load_eval_cmd_module()
+
+    cmd = mod.official_eval_cmd(
+        {
+            "install": [
+                "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq",
+                "export DEBIAN_FRONTEND=noninteractive && apt-get install -y -qq redis-server",
+                "service redis-server start",
+                "export HOME=/root && export GOPATH=$HOME/go",
+            ],
+            "test_cmd": ["go test -v ./..."],
+            "install_in_eval": False,
+            "run_user": "root",
+        }
+    )
+
+    assert "apt-get install -y -qq redis-server" not in cmd
+    assert "service redis-server start" in cmd
+    assert cmd.index("service redis-server start") < cmd.index("go test -v ./...")
+
+
+def test_official_eval_cmd_keeps_julia_pkg_setup_when_skipping_install():
+    mod = load_eval_cmd_module()
+
+    cmd = mod.official_eval_cmd(
+        {
+            "install": [
+                "apt-get update -qq",
+                "npm ci --quiet",
+                "julia --project=. -e 'using Pkg; Pkg.instantiate()'",
+                "julia --project=test -e 'using Pkg; Pkg.develop(path=\".\"); Pkg.instantiate()'",
+                "julia --project=. -e 'using Pkg; Pkg.add(\"DataStructures\")'",
+            ],
+            "test_cmd": ["julia --project=. test/runtests.jl"],
+            "install_in_eval": False,
+            "run_user": "root",
+        }
+    )
+
+    assert "apt-get update" not in cmd
+    assert "npm ci" not in cmd
+    assert "Pkg.instantiate()" in cmd
+    assert "Pkg.develop" in cmd
+    assert "Pkg.add(\"DataStructures\")" in cmd
+    assert cmd.index("Pkg.instantiate()") < cmd.index("julia --project=. test/runtests.jl")
+
+
+def test_grade_official_eval_uses_named_reference_log_parser():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_phpunit",
+        fail_to_pass=["Compatibility > Bad features do not parse with data set \"background_after_scenario.feature\""],
+        pass_to_pass=["Compatibility > Good features parse"],
+        stdout=(
+            "Compatibility (Test\\Cucumber\\CompatibilityTest)\n"
+            " ✔ Bad features do not parse with data set \"background_after_scenario.feature\"\n"
+            " ✔ Good features parse\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["reward"] == 1.0
+    assert grade["parser"] == "parse_log_phpunit"
+
+
+def test_grade_official_eval_falls_back_to_verbose_pytest_nodeids():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/test_model.py::test_fixed"],
+        pass_to_pass=["tests/test_model.py::test_existing"],
+        stdout=(
+            "============================= test session starts ==============================\n"
+            "tests/test_model.py::test_existing PASSED [ 50%]\n"
+            "tests/test_model.py::test_fixed PASSED [100%]\n"
+            "============================== 2 passed in 0.12s ===============================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["official_tests_status"]["FAIL_TO_PASS"]["success"] == [
+        "tests/test_model.py::test_fixed"
+    ]
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["success"] == [
+        "tests/test_model.py::test_existing"
+    ]
+
+
+def test_grade_official_eval_trusts_all_passed_pytest_summary_for_truncated_output():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/test_model.py::test_fixed"],
+        pass_to_pass=[
+            "tests/test_model.py::test_existing_before_truncation",
+            "tests/test_model.py::test_existing_visible",
+        ],
+        stdout=(
+            "tests/test_model.py::test_fixed PASSED [ 66%]\n"
+            "tests/test_model.py::test_existing_visible PASSED [100%]\n"
+            "============================== 3 passed in 0.12s ===============================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["pytest_passed_summary_count"] == 3
+    assert grade["trusted_all_passed_summary"] is True
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_official_eval_ignores_non_target_error_logs_when_pytest_summary_passed():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/test_parser.py::TestParser::test_fixed_case[hidden-param]"],
+        pass_to_pass=["tests/test_parser.py::TestParser::test_existing_case[hidden-param]"],
+        stdout=(
+            "ERROR    dockerfile_parse.parser:parser.py:135 "
+            "Could not inspect generated Dockerfile\n"
+            "tests/test_parser.py::TestParser::test_visible_case PASSED [100%]\n"
+            "======================== 30 passed, 1 warning in 0.14s =========================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["trusted_all_passed_summary"] is True
+
+
+def test_grade_official_eval_parses_colored_status_first_pytest_lines():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/unit/test_generic.py::test_record_load"],
+        pass_to_pass=["tests/unit/test_generic.py::test_record_state_dict"],
+        stdout=(
+            "\x1b[32mPASSED\x1b[0m tests/unit/test_generic.py::"
+            "\x1b[1mtest_record_load\x1b[0m\n"
+            "\x1b[32mPASSED\x1b[0m tests/unit/test_generic.py::"
+            "\x1b[1mtest_record_state_dict\x1b[0m\n"
+            "\x1b[32m============================== "
+            "\x1b[32m\x1b[1m2 passed\x1b[0m\x1b[32m in 0.12s"
+            "\x1b[0m\x1b[32m ===============================\x1b[0m\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["status_map"] == {
+        "tests/unit/test_generic.py::test_record_load": "PASSED",
+        "tests/unit/test_generic.py::test_record_state_dict": "PASSED",
+    }
+
+
+def test_grade_official_eval_trusts_colored_all_passed_summary_for_truncated_output():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/unit/test_generic.py::test_fixed_before_truncation"],
+        pass_to_pass=["tests/unit/test_generic.py::test_existing_visible"],
+        stdout=(
+            "\x1b[32mPASSED\x1b[0m tests/unit/test_generic.py::"
+            "\x1b[1mtest_existing_visible\x1b[0m\n"
+            "\x1b[32m============================== "
+            "\x1b[32m\x1b[1m2 passed\x1b[0m\x1b[32m in 0.12s"
+            "\x1b[0m\x1b[32m ===============================\x1b[0m\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["pytest_passed_summary_count"] == 2
+    assert grade["trusted_all_passed_summary"] is True
+
+
+def test_grade_official_eval_trusts_pytest_summary_with_warning_and_wall_clock_duration():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=["tests/test_client.py::SSHClientTest::test_auth_timeout"],
+        pass_to_pass=["tests/test_config.py::TestSSHConfigDict::test_SSHConfigDict_as_int_failures[not"],
+        stdout=(
+            "tests/test_client.py::SSHClientTest\n"
+            "    auth timeout\n"
+            "tests/test_config.py::TestSSHConfigDict\n"
+            "    SSHConfigDict as int failures[not]\n"
+            "================== 554 passed, 1 warning in 74.73s (0:01:14) ==================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["pytest_passed_summary_count"] == 554
+    assert grade["trusted_all_passed_summary"] is True
+
+
+def test_grade_official_eval_matches_pytest_parameter_ids_truncated_at_spaces():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/test_protocol.py::test_add_file[non partitioned]",
+            "tests/test_protocol.py::test_add_file[no stats]",
+        ],
+        stdout=(
+            "PASSED tests/test_protocol.py::test_add_file[non partitioned]\n"
+            "PASSED tests/test_protocol.py::test_add_file[no stats]\n"
+            "=================== 28 passed, 8 skipped, 1 warning in 0.35s ===================\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_official_eval_matches_nested_bracket_parameter_ids_truncated_at_spaces():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/test_evaluation.py::test_member_index"
+            "[ListType([StringType('hello'), StringType('world')])[IntType(42)] == "
+            "<class 'celpy.evaluation.CELEvalError'>]",
+            "tests/test_transpilation.py::test_core_transpile"
+            "[_.[_] Using '[\"hello\", \"world\"][0]' ==> hello]",
+        ],
+        stdout=(
+            "PASSED tests/test_evaluation.py::test_member_index"
+            "[ListType([StringType('hello'),\n"
+            "PASSED tests/test_transpilation.py::test_core_transpile[_.[_]\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_official_eval_matches_leading_space_parameter_ids_truncated_at_spaces():
+    mod = load_module()
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_pytest",
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/test_patterns.py::test_is_data[ leading_space]",
+            "tests/test_transform.py::TestImportTransformer::"
+            "test_multiline_parenthesized_whitespace[    ]",
+        ],
+        stdout=(
+            "PASSED tests/test_patterns.py::test_is_data[ leading_space]\n"
+            "PASSED tests/test_transform.py::TestImportTransformer::"
+            "test_multiline_parenthesized_whitespace[    ]\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_official_eval_matches_colon_prefixed_parameterized_js_names(monkeypatch):
+    mod = load_module()
+
+    monkeypatch.setattr(
+        mod,
+        "_official_parser",
+        lambda _name: lambda _log: {
+            "does not prefix animation-duration:3s": "PASSED",
+        },
+    )
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_js_4",
+        fail_to_pass=[],
+        pass_to_pass=["does not prefix animation-duration:"],
+        stdout="PASS packages/core/src/prefixer.test.ts\n",
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_grade_official_eval_fails_colon_prefix_when_matching_variant_fails(monkeypatch):
+    mod = load_module()
+
+    monkeypatch.setattr(
+        mod,
+        "_official_parser",
+        lambda _name: lambda _log: {
+            "does not prefix animation-duration:3s": "FAILED",
+        },
+    )
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_js_4",
+        fail_to_pass=[],
+        pass_to_pass=["does not prefix animation-duration:"],
+        stdout="FAIL packages/core/src/prefixer.test.ts\n",
+        stderr="",
+    )
+
+    assert grade["resolved"] is False
+    assert grade["official_tests_status"]["PASS_TO_PASS"]["failure"] == [
+        "does not prefix animation-duration:"
+    ]
+
+
+def test_grade_official_eval_trusts_js_total_success_summary_for_renamed_targets(monkeypatch):
+    mod = load_module()
+
+    monkeypatch.setattr(
+        mod,
+        "_official_parser",
+        lambda _name: lambda _log: {
+            "returns RENDITION-REPORT query values for the selected playlist URI with additional query params": "PASSED",
+        },
+    )
+
+    grade = mod.grade_official_eval(
+        log_parser="parse_log_js",
+        fail_to_pass=[
+            "should have a value matching generics convention for event type: MEDIA_ATTACHING",
+            "returns RENDITION-REPORT query values for the selected playlist URI with additional query params",
+        ],
+        pass_to_pass=["should return correct next auto level"],
+        stdout=(
+            "  BaseAudioDemuxer\n"
+            "    initPTSFn\n"
+            "      ✔ should use the timestamp if it is valid\n"
+            "\n"
+            "SUMMARY:\n"
+            "✔ 343 tests completed\n"
+            "TOTAL: 343 SUCCESS\n"
+        ),
+        stderr="",
+    )
+
+    assert grade["resolved"] is True
+    assert grade["trusted_all_passed_summary"] is True
+    assert grade["official_tests_status"]["FAIL_TO_PASS"]["failure"] == []
+
+
+def test_reward_report_matches_pytest_parameter_ids_truncated_at_spaces():
+    from examples.coding_agent_rl import swebench_eval
+
+    report = swebench_eval.reward_compatible_tests_report(
+        {
+            "tests/repository/test_abbreviation_expansion.py::"
+            "test_abbreviation_expansion[Correct": "PASSED",
+            "test/test_partitioner.py::test_murmur2_java_compatibility[\\x00": "PASSED",
+        },
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/repository/test_abbreviation_expansion.py::"
+            "test_abbreviation_expansion[Correct expansion for builtin abbreviations (gitlab)]",
+            "test/test_partitioner.py::test_murmur2_java_compatibility[\\x00 -742]",
+        ],
+    )
+
+    assert report["PASS_TO_PASS"]["failure"] == []
+    assert report["PASS_TO_PASS"]["pass_ratio"] == 1.0
+
+
+def test_reward_report_matches_colon_prefixed_parameterized_js_names():
+    from examples.coding_agent_rl import swebench_eval
+
+    report = swebench_eval.reward_compatible_tests_report(
+        {
+            "does not prefix animation-duration:3s": "PASSED",
+        },
+        fail_to_pass=[],
+        pass_to_pass=["does not prefix animation-duration:"],
+    )
+
+    assert report["PASS_TO_PASS"]["failure"] == []
+    assert report["PASS_TO_PASS"]["pass_ratio"] == 1.0
+
+
+def test_reward_report_fails_colon_prefix_when_matching_variant_fails():
+    from examples.coding_agent_rl import swebench_eval
+
+    report = swebench_eval.reward_compatible_tests_report(
+        {
+            "does not prefix animation-duration:3s": "FAILED",
+        },
+        fail_to_pass=[],
+        pass_to_pass=["does not prefix animation-duration:"],
+    )
+
+    assert report["PASS_TO_PASS"]["failure"] == ["does not prefix animation-duration:"]
+    assert report["PASS_TO_PASS"]["pass_ratio"] == 0.0
+
+
+def test_reward_report_matches_nested_bracket_parameter_ids_truncated_at_spaces():
+    from examples.coding_agent_rl import swebench_eval
+
+    report = swebench_eval.reward_compatible_tests_report(
+        {
+            "tests/test_evaluation.py::test_member_index"
+            "[ListType([StringType('hello'),": "PASSED",
+            "tests/test_transpilation.py::test_core_transpile[_.[_]": "PASSED",
+        },
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/test_evaluation.py::test_member_index"
+            "[ListType([StringType('hello'), StringType('world')])[IntType(42)] == "
+            "<class 'celpy.evaluation.CELEvalError'>]",
+            "tests/test_transpilation.py::test_core_transpile"
+            "[_.[_] Using '[\"hello\", \"world\"][0]' ==> hello]",
+        ],
+    )
+
+    assert report["PASS_TO_PASS"]["failure"] == []
+    assert report["PASS_TO_PASS"]["pass_ratio"] == 1.0
+
+
+def test_reward_report_matches_leading_space_parameter_ids_truncated_at_spaces():
+    from examples.coding_agent_rl import swebench_eval
+
+    report = swebench_eval.reward_compatible_tests_report(
+        {
+            "tests/test_patterns.py::test_is_data[": "PASSED",
+            "tests/test_transform.py::TestImportTransformer::"
+            "test_multiline_parenthesized_whitespace[": "PASSED",
+        },
+        fail_to_pass=[],
+        pass_to_pass=[
+            "tests/test_patterns.py::test_is_data[ leading_space]",
+            "tests/test_transform.py::TestImportTransformer::"
+            "test_multiline_parenthesized_whitespace[    ]",
+        ],
+    )
+
+    assert report["PASS_TO_PASS"]["failure"] == []
+    assert report["PASS_TO_PASS"]["pass_ratio"] == 1.0
 
 
 def test_build_eval_cmd_uses_django_runner_for_unittest_display_names():
@@ -299,6 +931,26 @@ def test_build_eval_cmd_collapses_empty_pytest_parameter_nodeids():
     assert "'astropy/units/tests/test_units.py::test_compose_roundtrip[%]'" in cmd
 
 
+def test_build_eval_cmd_collapses_whitespace_pytest_parameter_nodeids():
+    mod = load_module()
+
+    cmd = mod.build_eval_cmd(
+        repo="paramiko/paramiko",
+        version="3.4",
+        test_patch="",
+        fail_to_pass=[
+            "tests/test_config.py::TestSSHConfigDict::test_SSHConfigDict_as_int_failures[not",
+            "tests/test_config.py::TestMatchExec::test_accepts_single_possibly_quoted_argument[quoted argument]",
+        ],
+        pass_to_pass=[],
+    )
+
+    assert "test_SSHConfigDict_as_int_failures[not" not in cmd
+    assert "test_accepts_single_possibly_quoted_argument[quoted argument]" not in cmd
+    assert "tests/test_config.py::TestSSHConfigDict::test_SSHConfigDict_as_int_failures" in cmd
+    assert "tests/test_config.py::TestMatchExec::test_accepts_single_possibly_quoted_argument" in cmd
+
+
 def test_grade_swebench_eval_uses_official_parser_for_target_tests_only():
     mod = load_module()
 
@@ -351,6 +1003,122 @@ def test_grade_swebench_eval_exposes_reward_compatible_p2p_threshold():
     assert grade["resolved"] is True
     assert grade["reward"] == 1.0
     assert grade["reward_tests_status"]["PASS_TO_PASS"]["failure"] == ["tests/test_sample.py::test_ok_99"]
+
+
+def test_grade_swebench_eval_uses_shaped_reward_for_unresolved_partial_pass():
+    mod = load_module()
+
+    grade = mod.grade_swebench_eval(
+        repo="astropy/astropy",
+        instance_id="astropy__partial",
+        fail_to_pass=[
+            "astropy/tests/test_fix.py::test_fix_a",
+            "astropy/tests/test_fix.py::test_fix_b",
+        ],
+        pass_to_pass=[
+            "astropy/tests/test_existing.py::test_existing_a",
+            "astropy/tests/test_existing.py::test_existing_b",
+        ],
+        stdout=(
+            "PASSED astropy/tests/test_fix.py::test_fix_a\n"
+            "FAILED astropy/tests/test_fix.py::test_fix_b - still failing\n"
+            "PASSED astropy/tests/test_existing.py::test_existing_a\n"
+            "PASSED astropy/tests/test_existing.py::test_existing_b\n"
+        ),
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["resolved"] is False
+    assert grade["reward_tests_status"]["FAIL_TO_PASS"]["pass_ratio"] == 0.5
+    assert grade["reward_tests_status"]["PASS_TO_PASS"]["pass_ratio"] == 1.0
+    assert grade["reward"] == pytest.approx(0.6)
+    assert grade["shaped_reward"]["w_f2p"] == 0.8
+    assert grade["shaped_reward"]["w_p2p"] == 0.2
+
+
+def test_coding_agent_grade_falls_back_to_pytest_parser_for_unknown_repo():
+    from examples.coding_agent_rl import swebench_eval
+
+    grade = swebench_eval.grade_swebench_eval(
+        repo="qontract-reconcile",
+        instance_id="qontract-reconcile_pr1",
+        fail_to_pass=["tests/test_reconcile.py::test_fix"],
+        pass_to_pass=["tests/test_reconcile.py::test_existing"],
+        stdout=(
+            "tests/test_reconcile.py::test_existing PASSED [ 50%]\n"
+            "tests/test_reconcile.py::test_fix PASSED [100%]\n"
+        ),
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["parser"] == "swe_pytest_fallback"
+    assert grade["resolved"] is True
+    assert grade["reward"] == 1.0
+    assert grade["reward_tests_status"]["FAIL_TO_PASS"]["failure"] == []
+    assert grade["reward_tests_status"]["PASS_TO_PASS"]["failure"] == []
+
+
+def test_coding_agent_grade_reports_parser_error_for_unknown_unparseable_repo():
+    from examples.coding_agent_rl import swebench_eval
+
+    grade = swebench_eval.grade_swebench_eval(
+        repo="qontract-reconcile",
+        instance_id="qontract-reconcile_pr1",
+        fail_to_pass=["tests/test_reconcile.py::test_fix"],
+        pass_to_pass=["tests/test_reconcile.py::test_existing"],
+        stdout="2 passed in 0.12s\n",
+        stderr="",
+    )
+
+    assert grade is not None
+    assert grade["reward"] == 0.0
+    assert grade["resolved"] is False
+    assert grade["parser_error"]["type"] == "missing_repo_parser"
+    assert grade["parser_error"]["repo"] == "qontract-reconcile"
+    assert grade["reward_tests_status"]["FAIL_TO_PASS"]["failure"] == ["tests/test_reconcile.py::test_fix"]
+
+
+def test_coding_agent_official_grade_matches_gold_verifier_pytest_parser():
+    from examples.coding_agent_rl import swebench_eval
+
+    mod = load_module()
+    kwargs = {
+        "log_parser": "parse_log_pytest",
+        "fail_to_pass": ["tests/test_reconcile.py::test_fix"],
+        "pass_to_pass": ["tests/test_reconcile.py::test_existing"],
+        "stdout": (
+            "tests/test_reconcile.py::test_existing PASSED [ 50%]\n"
+            "tests/test_reconcile.py::test_fix PASSED [100%]\n"
+        ),
+        "stderr": "",
+    }
+
+    rollout_grade = swebench_eval.grade_official_eval(**kwargs)
+    verifier_grade = mod.grade_official_eval(**kwargs)
+
+    assert rollout_grade is not None
+    assert verifier_grade is not None
+    assert rollout_grade["parser"] == verifier_grade["parser"] == "parse_log_pytest"
+    assert rollout_grade["resolved"] is verifier_grade["resolved"] is True
+    assert rollout_grade["official_tests_status"] == verifier_grade["official_tests_status"]
+    assert rollout_grade["status_map"] == verifier_grade["status_map"]
+
+
+def test_shaped_testexec_reward_sanitizes_inputs_and_clamps(monkeypatch):
+    from examples.coding_agent_rl import swebench_eval
+
+    assert swebench_eval._compute_shaped_testexec_reward(True, 0.0, 0.0) == 1.0
+    assert swebench_eval._compute_shaped_testexec_reward(False, float("nan"), float("inf")) == 0.0
+
+    monkeypatch.setenv("SLIME_TESTEXEC_REWARD_W_F2P", "1.5")
+    monkeypatch.setenv("SLIME_TESTEXEC_REWARD_W_P2P", "1.5")
+    assert swebench_eval._compute_shaped_testexec_reward(False, 1.0, 1.0) == 1.0
+
+    monkeypatch.setenv("SLIME_TESTEXEC_REWARD_W_F2P", "-1.0")
+    monkeypatch.setenv("SLIME_TESTEXEC_REWARD_W_P2P", "0.0")
+    assert swebench_eval._compute_shaped_testexec_reward(False, 1.0, 1.0) == 0.0
 
 
 def test_grade_swebench_eval_parses_pytest_progress_suffix_lines():
@@ -701,6 +1469,172 @@ def test_build_eval_jobs_preserves_swebench_base_commit():
     assert "git checkout f8ffce6d44127d4ea7d6491262ab30046b03294b lib/matplotlib/tests/test_axes.py || true" in jobs[0]["eval_cmd"]
 
 
+def test_build_eval_jobs_runs_swerebenchv2_official_eval_as_root():
+    mod = load_module()
+    rows = [
+        {
+            "label": "php__pie-103",
+            "metadata": {
+                "instance_id": "php__pie-103",
+                "data_source": "swe_rebench_v2",
+                "image": "image",
+                "workdir": "/repo",
+                "gold_patch": "diff --git a/a.php b/a.php\n",
+                "official_eval": {
+                    "test_cmd": ["su nonroot -c 'vendor/bin/phpunit'"],
+                    "log_parser": "parse_log_phpunit",
+                },
+                "swebench": {
+                    "fail_to_pass": ["UnitTest::testFix"],
+                    "pass_to_pass": [],
+                },
+            },
+        }
+    ]
+
+    jobs, missing = mod.build_eval_jobs(rows, num_repeats=1, source_parquet="")
+
+    assert missing == []
+    assert jobs[0]["eval_user"] == "root"
+
+
+@pytest.mark.anyio
+async def test_run_gold_eval_records_apply_failure_diagnostics():
+    mod = load_module()
+
+    class FakeEv:
+        def __init__(self):
+            self.commands = []
+            self.files = {}
+
+        async def write_file(self, path, body, user=None):
+            self.files[path] = (body, user)
+
+        async def exec(self, cmd, **kwargs):
+            self.commands.append(cmd)
+            return 1, "apply stdout detail", "error: patch failed: src/file.py:12"
+
+    class FakeRolloutSandbox:
+        async def initialize_swe_workspace(self, *args, **kwargs):
+            return True
+
+        async def _apply_diff(self, *args, **kwargs):
+            return False
+
+    result = {"reward": 0.0, "test_resolved": False, "applied_cleanly": False, "test_timed_out": False}
+
+    out = await mod._run_gold_eval_in_sandbox(
+        FakeEv(),
+        FakeRolloutSandbox(),
+        {
+            "workdir": "/repo",
+            "gold_patch": "diff --git a/src/file.py b/src/file.py\n",
+            "eval_cmd": "python -m pytest",
+        },
+        result,
+        timeout_sec=10,
+    )
+
+    assert out["applied_cleanly"] is False
+    assert out["test_stdout_tail"] == "apply stdout detail"
+    assert out["test_stderr_tail"] == "error: patch failed: src/file.py:12"
+    assert out["test_error"] == "gold patch did not apply"
+
+
+@pytest.mark.anyio
+async def test_run_gold_eval_applies_gold_patch_with_space_change_tolerance():
+    mod = load_module()
+    apply_commands = []
+
+    class FakeEv:
+        async def write_file(self, path, body, user=None):
+            pass
+
+        async def exec(self, cmd, **kwargs):
+            apply_commands.append(cmd)
+            if "--ignore-space-change" in cmd:
+                return 0, "applied with whitespace tolerance", ""
+            return 1, "", "different line endings"
+
+    class FakeRolloutSandbox:
+        async def initialize_swe_workspace(self, *args, **kwargs):
+            return True
+
+        async def _apply_diff(self, *args, **kwargs):
+            return False
+
+        async def _run_eval_cmd(self, *args, **kwargs):
+            return 1.0, True, "PASSED tests/test_example.py::test_ok", ""
+
+    result = {"reward": 0.0, "test_resolved": False, "applied_cleanly": False, "test_timed_out": False}
+
+    out = await mod._run_gold_eval_in_sandbox(
+        FakeEv(),
+        FakeRolloutSandbox(),
+        {
+            "workdir": "/repo",
+            "gold_patch": "diff --git a/tests/test_interface.py b/tests/test_interface.py\n",
+            "eval_cmd": "python -m pytest",
+        },
+        result,
+        timeout_sec=10,
+    )
+
+    assert out["applied_cleanly"] is True
+    assert any("--ignore-space-change" in cmd for cmd in apply_commands)
+
+
+@pytest.mark.anyio
+async def test_run_gold_eval_retries_patch_after_line_ending_normalization():
+    mod = load_module()
+    commands = []
+    patch_attempts = 0
+
+    class FakeEv:
+        async def write_file(self, path, body, user=None):
+            pass
+
+        async def exec(self, cmd, **kwargs):
+            nonlocal patch_attempts
+            commands.append(cmd)
+            if "patch -p1" in cmd:
+                patch_attempts += 1
+                if patch_attempts == 1:
+                    return 1, "Hunk #1 FAILED at 238 (different line endings).", ""
+                return 0, "patching file tests/test_interface.py", ""
+            if "git apply" in cmd:
+                return 1, "", "error: patch failed: tests/test_interface.py:238"
+            return 0, "", ""
+
+    class FakeRolloutSandbox:
+        async def initialize_swe_workspace(self, *args, **kwargs):
+            return True
+
+        async def _apply_diff(self, *args, **kwargs):
+            return False
+
+        async def _run_eval_cmd(self, *args, **kwargs):
+            return 1.0, True, "PASSED tests/test_example.py::test_ok", ""
+
+    result = {"reward": 0.0, "test_resolved": False, "applied_cleanly": False, "test_timed_out": False}
+
+    out = await mod._run_gold_eval_in_sandbox(
+        FakeEv(),
+        FakeRolloutSandbox(),
+        {
+            "workdir": "/repo",
+            "gold_patch": "diff --git a/tests/test_interface.py b/tests/test_interface.py\n",
+            "eval_cmd": "python -m pytest",
+        },
+        result,
+        timeout_sec=10,
+    )
+
+    assert out["applied_cleanly"] is True
+    assert any("Path('.').rglob('*')" in cmd for cmd in commands)
+    assert patch_attempts == 2
+
+
 @pytest.mark.anyio
 async def test_run_gold_eval_resets_to_base_commit_before_applying_gold_patch(monkeypatch):
     mod = load_module()
@@ -743,6 +1677,44 @@ async def test_run_gold_eval_resets_to_base_commit_before_applying_gold_patch(mo
     assert calls[0] == ("init", None)
     assert calls[1] == ("exec", "cd /testbed && git reset --hard abc123")
     assert calls[2][0] == "apply"
+
+
+@pytest.mark.anyio
+async def test_run_gold_eval_forwards_eval_user_to_rollout_sandbox():
+    mod = load_module()
+    eval_kwargs = {}
+
+    class FakeEv:
+        async def exec(self, cmd, **kwargs):
+            return 0, "", ""
+
+    class FakeRolloutSandbox:
+        async def initialize_swe_workspace(self, *args, **kwargs):
+            return True
+
+        async def _apply_diff(self, *args, **kwargs):
+            return True
+
+        async def _run_eval_cmd(self, *args, **kwargs):
+            eval_kwargs.update(kwargs)
+            return 1.0, True, "UnitTest::testFix PASSED", ""
+
+    result = {"reward": 0.0, "test_resolved": False, "applied_cleanly": False, "test_timed_out": False}
+
+    await mod._run_gold_eval_in_sandbox(
+        FakeEv(),
+        FakeRolloutSandbox(),
+        {
+            "workdir": "/repo",
+            "gold_patch": "diff --git a/a.php b/a.php\n",
+            "eval_cmd": "su nonroot -c 'vendor/bin/phpunit'",
+            "eval_user": "root",
+        },
+        result,
+        timeout_sec=10,
+    )
+
+    assert eval_kwargs["run_user"] == "root"
 
 
 def test_build_eval_jobs_for_swesmith_initializes_bug_then_uses_reversed_fix():

@@ -55,6 +55,7 @@ import re
 import secrets
 import time
 import traceback
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -64,6 +65,7 @@ from urllib.parse import urlparse
 from slime.agent.adapters import AnthropicAdapter
 from slime.agent import timeline
 from slime.agent.trajectory import TokenSegment, fan_out_sample_segments
+from slime.utils.metric_utils import compute_rollout_step
 from slime.utils.misc import SingletonMeta
 from slime.utils.processing_utils import load_tokenizer
 from slime.utils.types import Sample
@@ -88,6 +90,14 @@ SWE_GENERATE_GUARD_SEC = int(os.environ.get("SWE_GENERATE_GUARD_SEC", "0") or 0)
 )
 SHIM_BIND_HOST = os.environ.get("SHIM_BIND_HOST", "0.0.0.0")
 SHIM_PORT = int(os.environ.get("SHIM_PORT", "18001"))
+SLIME_AGENT_DOUBLE_POOL = os.environ.get("SLIME_AGENT_DOUBLE_POOL", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+_POOL_SEMAPHORES: dict[str, tuple[int, asyncio.Semaphore]] = {}
 
 
 def _env_float(name: str, default: float) -> float:
@@ -98,6 +108,40 @@ def _env_float(name: str, default: float) -> float:
 def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name)
     return default if raw is None or raw == "" else int(raw)
+
+
+def _default_rollout_concurrency(args) -> int:
+    engines = max(1, int(getattr(args, "rollout_num_gpus", 1)) // max(1, int(getattr(args, "rollout_num_gpus_per_engine", 1))))
+    return max(1, int(getattr(args, "sglang_server_concurrency", 1)) * engines)
+
+
+def _pool_semaphore(name: str, limit: int) -> asyncio.Semaphore | None:
+    if not SLIME_AGENT_DOUBLE_POOL or limit <= 0:
+        return None
+    existing = _POOL_SEMAPHORES.get(name)
+    if existing is None or existing[0] != limit:
+        existing = (limit, asyncio.Semaphore(limit))
+        _POOL_SEMAPHORES[name] = existing
+    return existing[1]
+
+
+def _agent_rollout_semaphore(args) -> asyncio.Semaphore | None:
+    limit = _env_int("SWE_AGENT_ROLLOUT_CONCURRENCY", _default_rollout_concurrency(args))
+    return _pool_semaphore("rollout", limit)
+
+
+def _agent_eval_semaphore(args) -> asyncio.Semaphore | None:
+    limit = _env_int("SWE_AGENT_EVAL_CONCURRENCY", _default_rollout_concurrency(args))
+    return _pool_semaphore("eval", limit)
+
+
+@asynccontextmanager
+async def _maybe_acquire(sem: asyncio.Semaphore | None):
+    if sem is None:
+        yield
+        return
+    async with sem:
+        yield
 
 
 def sampling_overrides_for_mode(*, evaluation: bool) -> dict[str, Any]:
@@ -266,9 +310,239 @@ def _merge_samples(
 # The four calls inside the timeout are the high-level rollout recipe:
 # run_claude_code -> git_diff -> sandbox.evaluate -> merge_samples.
 # ---------------------------------------------------------------------------
-async def generate(args, sample: Sample, sampling_params: dict[str, Any], evaluation: bool = False):
+async def _generate_double_pool(
+    args,
+    sample: Sample,
+    sampling_params: dict[str, Any],
+    evaluation: bool = False,
+    rollout_context_id: Any | None = None,
+):
+    state = _State(args)
+    md = _metadata(sample)
+    if not md["image"] or not md["workdir"]:
+        return _abort_result(sample, "missing_image_or_workdir")
+
+    instance_id = md["instance_id"]
+    session_id = ""
+    claude_details: dict[str, Any] | None = None
+    reward_details: dict[str, Any] = {}
+    sandbox_id = ""
+    diff_text = ""
+    segments: list[TokenSegment] = []
+    t0 = time.time()
+
+    try:
+        async with _maybe_acquire(_agent_rollout_semaphore(args)):
+            session_id = _start_session(state, sample, md, sampling_params, evaluation=evaluation)
+            timeline.configure(_timeline_root_from_args(args))
+            timeline.record(session_id, "rollout_start", instance_id=instance_id, evaluation=evaluation)
+            t0 = time.time()
+
+            async with asyncio.timeout(SWE_GENERATE_GUARD_SEC):
+                timeline.record(session_id, "sandbox_boot_start", instance_id=instance_id, image=md["image"])
+                async with sandbox.boot_agent_sandbox(
+                    md["image"],
+                    timeline_session_id=session_id,
+                    instance_id=instance_id,
+                ) as sb:
+                    sandbox_id = getattr(sb, "sandbox_id", "") or ""
+                    setattr(sb, "timeline_session_id", session_id)
+                    timeline.record(
+                        session_id,
+                        "sandbox_boot_end",
+                        instance_id=instance_id,
+                        sandbox_id=sandbox_id,
+                        image=md["image"],
+                    )
+                    timeline.record(session_id, "workspace_init_start", instance_id=instance_id, sandbox_id=sandbox_id)
+                    initialized = await sandbox.initialize_swe_workspace(
+                        sb,
+                        workdir=md["workdir"],
+                        swepro=md["swepro"],
+                        pre_commands=md["pre_commands"],
+                        swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                        swebench=md["swebench"],
+                        timeline_session_id=session_id,
+                        instance_id=instance_id,
+                        phase="workspace",
+                    )
+                    timeline.record(
+                        session_id,
+                        "workspace_init_end",
+                        instance_id=instance_id,
+                        sandbox_id=sandbox_id,
+                        initialized=bool(initialized),
+                    )
+                    if not initialized:
+                        return _abort_result(sample, "workspace_init_failed")
+
+                    timeline.record(session_id, "claude_run_start", instance_id=instance_id, sandbox_id=sandbox_id)
+                    claude_result = await sandbox.run_claude_code(
+                        sb,
+                        workdir=md["workdir"],
+                        session_id=session_id,
+                        adapter_url=state.adapter_url,
+                        time_budget_sec=SWE_TIME_BUDGET_SEC,
+                        problem_statement=md["problem_statement"],
+                        swepro=md["swepro"],
+                        pre_commands=md["pre_commands"],
+                        swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                        swebench=md["swebench"],
+                        timeline_session_id=session_id,
+                        instance_id=instance_id,
+                    )
+                    timeline.record(
+                        session_id,
+                        "claude_run_end",
+                        instance_id=instance_id,
+                        sandbox_id=sandbox_id,
+                        claude_exit_code=claude_result.exit_code,
+                    )
+                    claude_details = _persist_claude_diagnostic(
+                        args=args,
+                        instance_id=instance_id,
+                        session_id=session_id,
+                        sandbox_id=sandbox_id,
+                        claude_result=claude_result,
+                    )
+                    timeline.record(session_id, "git_diff_start", instance_id=instance_id, sandbox_id=sandbox_id)
+                    diff_text = await sandbox.git_diff(sb, md["workdir"])
+                    patch_details = _persist_model_patch(
+                        args=args,
+                        instance_id=instance_id,
+                        session_id=session_id,
+                        rollout_id=sample.rollout_id,
+                        rollout_context_id=rollout_context_id,
+                        evaluation=evaluation,
+                        diff_text=diff_text,
+                        claude_details=claude_details,
+                    )
+                    if claude_details is None:
+                        claude_details = {}
+                    claude_details.update(patch_details)
+                    timeline.record(
+                        session_id,
+                        "git_diff_end",
+                        instance_id=instance_id,
+                        sandbox_id=sandbox_id,
+                        diff_chars=len(diff_text),
+                    )
+
+            timeline.record(session_id, "finish_session_start", instance_id=instance_id)
+            segments = await state.adapter.finish_session(session_id)
+            timeline.record(session_id, "finish_session_end", instance_id=instance_id, segment_count=len(segments))
+
+        timeline.record(session_id, "eval_start", instance_id=instance_id)
+        async with _maybe_acquire(_agent_eval_semaphore(args)):
+            async with asyncio.timeout(SWE_EVAL_TIMEOUT_SEC + 180):
+                reward, is_solved, applied_cleanly, reward_details = await sandbox.evaluate_with_details(
+                    image=md["image"],
+                    workdir=md["workdir"],
+                    diff_text=diff_text,
+                    swepro=md["swepro"],
+                    eval_cmd=md["eval_cmd"],
+                    pre_commands=md["pre_commands"],
+                    swe_smith_bug_patch=md["swe_smith_bug_patch"],
+                    swebench=md["swebench"],
+                    official_eval=md["official_eval"],
+                    error2task=md["error2task"],
+                    language=md["language"],
+                    run_user=md.get("eval_user", "agent"),
+                    timeout_sec=SWE_EVAL_TIMEOUT_SEC,
+                    timeline_session_id=session_id,
+                    instance_id=instance_id,
+                )
+        eval_output_details = _persist_eval_outputs(
+            args=args,
+            instance_id=instance_id,
+            session_id=session_id,
+            rollout_id=sample.rollout_id,
+            reward_details=reward_details,
+            claude_details=claude_details,
+        )
+        if eval_output_details:
+            reward_details.update(eval_output_details)
+        timeline.record(
+            session_id,
+            "eval_end",
+            instance_id=instance_id,
+            reward=float(reward),
+            is_solved=bool(is_solved),
+            applied_cleanly=bool(applied_cleanly),
+        )
+        reward_result = RewardResult(
+            reward=float(reward),
+            is_solved=bool(is_solved),
+            applied_cleanly=bool(applied_cleanly),
+            details=reward_details,
+        )
+        timeline.record(
+            session_id,
+            "rollout_end",
+            instance_id=instance_id,
+            reward=reward_result.reward,
+            is_solved=reward_result.is_solved,
+            applied_cleanly=reward_result.applied_cleanly,
+        )
+        return _merge_samples(
+            sample=sample,
+            state=state,
+            segments=segments,
+            reward_result=reward_result,
+            elapsed_sec=time.time() - t0,
+            instance_id=instance_id,
+            claude_details=claude_details,
+        )
+
+    except asyncio.TimeoutError:
+        _log_timeout_diagnostic(t0)
+        timeline.record(session_id, "rollout_abort", instance_id=instance_id, reason="wall_clock_timeout")
+        return _abort_result(sample, "wall_clock_timeout", claude_details=claude_details)
+    except Exception as e:
+        exception_details = _exception_metadata(e, sandbox_id=sandbox_id)
+        _record_exception_in_diagnostic(claude_details, exception_details)
+        timeline.record(
+            session_id,
+            "rollout_abort",
+            instance_id=instance_id,
+            reason=f"exception:{type(e).__name__}",
+            **exception_details,
+        )
+        logger.error(
+            "[coding_agent_rl] %s: double-pool rollout failed: %s\n%s",
+            instance_id,
+            e,
+            traceback.format_exc(),
+        )
+        metadata = {**(claude_details or {}), **exception_details}
+        return _abort_result(sample, f"exception:{type(e).__name__}", claude_details=metadata)
+    finally:
+        if session_id:
+            timeline.record(session_id, "finish_session_cleanup_start", instance_id=instance_id)
+            try:
+                await state.adapter.finish_session(session_id)
+            finally:
+                timeline.record(session_id, "finish_session_cleanup_end", instance_id=instance_id)
+
+
+async def generate(
+    args,
+    sample: Sample,
+    sampling_params: dict[str, Any],
+    evaluation: bool = False,
+    rollout_context_id: Any | None = None,
+):
     """Per-sample agent function with wall-clock guard. See
     SWE_GENERATE_GUARD_SEC docstring above."""
+    if SLIME_AGENT_DOUBLE_POOL:
+        return await _generate_double_pool(
+            args,
+            sample,
+            sampling_params,
+            evaluation=evaluation,
+            rollout_context_id=rollout_context_id,
+        )
+
     state = _State(args)
     md = _metadata(sample)
     if not md["image"] or not md["workdir"]:
@@ -334,6 +608,8 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                     instance_id=instance_id,
                     session_id=session_id,
                     rollout_id=sample.rollout_id,
+                    rollout_context_id=rollout_context_id,
+                    evaluation=evaluation,
                     diff_text=diff_text,
                     claude_details=claude_details,
                 )
@@ -358,8 +634,10 @@ async def generate(args, sample: Sample, sampling_params: dict[str, Any], evalua
                 pre_commands=md["pre_commands"],
                 swe_smith_bug_patch=md["swe_smith_bug_patch"],
                 swebench=md["swebench"],
+                official_eval=md["official_eval"],
                 error2task=md["error2task"],
                 language=md["language"],
+                run_user=md.get("eval_user", "agent"),
                 timeout_sec=SWE_EVAL_TIMEOUT_SEC,
                 timeline_session_id=session_id,
                 instance_id=instance_id,
@@ -505,6 +783,19 @@ def _eval_cmd_from_swebench_metadata(swebench: dict[str, Any], fallback: str | N
         return fallback
 
 
+def _official_eval_cmd_from_metadata(official_eval: dict[str, Any], fallback: str | None) -> str | None:
+    if not official_eval:
+        return fallback
+    module = _swebench_eval_cmd_module()
+    if module is None or not hasattr(module, "official_eval_cmd"):
+        return fallback
+    try:
+        return module.official_eval_cmd(official_eval) or fallback
+    except Exception:
+        logger.exception("[coding_agent_rl] failed to build official eval_cmd from metadata; using fallback")
+        return fallback
+
+
 def _metadata(sample: Sample) -> dict[str, Any]:
     """Normalize the two dataset schemas (flat vs ``remote_env_info``)."""
     m = sample.metadata or {}
@@ -520,6 +811,11 @@ def _metadata(sample: Sample) -> dict[str, Any]:
         swe_smith_bug_patch = _load_swesmith_bug_patch_from_source(m, instance_id=instance_id)
     fallback_eval_cmd = m.get("eval_cmd") or _wrap_f2p_script(rem.get("f2p_script"))
     swebench_metadata = swebench_metadata_from_mapping(swebench, instance_id=instance_id)
+    official_eval = m.get("official_eval") if isinstance(m.get("official_eval"), dict) else {}
+    eval_cmd = _official_eval_cmd_from_metadata(
+        official_eval,
+        _eval_cmd_from_swebench_metadata(swebench, fallback_eval_cmd),
+    )
     return {
         "instance_id": instance_id,
         "image": m.get("image") or rem.get("image_url"),
@@ -531,12 +827,18 @@ def _metadata(sample: Sample) -> dict[str, Any]:
         or swebench.get("language")
         or "",
         "swepro": m.get("swepro"),
-        "eval_cmd": _eval_cmd_from_swebench_metadata(swebench, fallback_eval_cmd),
+        "eval_cmd": eval_cmd,
         "pre_commands": m.get("pre_commands") or rem.get("pre_commands"),
         "swe_smith_bug_patch": swe_smith_bug_patch,
         "swebench": swebench_metadata,
+        "official_eval": official_eval,
         "error2task": error2task,
+        "eval_user": m.get("eval_user") or ("root" if _is_swerebench_v2_source(data_source) else "agent"),
     }
+
+
+def _is_swerebench_v2_source(data_source: Any) -> bool:
+    return str(data_source or "").strip().lower() in {"swe_rebench_v2", "swerebenchv2", "swe-rebench-v2"}
 
 
 def _is_swesmith_data_source(data_source: Any) -> bool:
@@ -715,6 +1017,8 @@ def _persist_model_patch(
     instance_id: str,
     session_id: str,
     rollout_id: Any,
+    rollout_context_id: Any | None = None,
+    evaluation: bool = False,
     diff_text: str,
     claude_details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -726,6 +1030,11 @@ def _persist_model_patch(
     }
     if root is None:
         return details
+
+    if rollout_context_id is not None:
+        step = compute_rollout_step(args, int(rollout_context_id))
+        rollout_dir = f"rollout_eval_{rollout_context_id}" if evaluation else f"rollout_{rollout_context_id}"
+        root = root / rollout_dir / f"step_{step}"
 
     path = root / f"{_artifact_stem(instance_id=instance_id, session_id=session_id, rollout_id=rollout_id)}.patch"
     stats = _write_text_artifact(path, diff_text)
@@ -804,6 +1113,7 @@ def _persist_claude_diagnostic(
         "sandbox_id": sandbox_id,
         "claude_exit_code": claude_result.exit_code,
         "claude_trajectory_path": claude_result.trajectory_path,
+        "claude_prompt": claude_result.prompt,
         "claude_trajectory_jsonl": claude_result.trajectory_jsonl,
     }
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")

@@ -214,6 +214,7 @@ def convert_record(raw: dict[str, Any], *, source_path: Path, dataset_name: str,
         "eval_cmd": eval_cmd,
         "swebench": {
             "repo": repo,
+            "instance_id": instance_id,
             "base_commit": base_commit,
             "version": version,
             "fail_to_pass": fail_to_pass,

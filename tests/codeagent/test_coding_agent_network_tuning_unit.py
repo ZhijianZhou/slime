@@ -50,6 +50,7 @@ def test_ags_toolchain_tunes_tcp_slow_start_before_cos_install(monkeypatch):
     assert tune["timeout"] == 30
     assert tune["check"] is False
     assert "net.ipv4.tcp_slow_start_after_idle=0" in tune["cmd"]
+    assert "echo 0 > /proc/sys/net/ipv4/tcp_slow_start_after_idle" in tune["cmd"]
 
 
 def test_non_ags_toolchain_does_not_run_tcp_tune(monkeypatch):
